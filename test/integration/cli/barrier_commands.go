@@ -18,8 +18,7 @@
 // platformctl. The builders are deliberately transport-agnostic so the
 // surrounding tests can drive them through RunForAllTransports.
 //
-// Mutation verbs (init, unseal, unseal-shares, seal, rekey,
-// recovery) are not safe to run against the shared integration cluster
+// Mutation verbs (unseal, seal, recovery) are not safe to run against the shared integration cluster
 // because barrier state is daemon-global — one rogue seal stops every
 // downstream subtest cold. Tests that exercise those verbs MUST spawn a
 // fresh daemon via spawnFreshBarrierDaemon and route the CommandDef
@@ -69,139 +68,6 @@ func BarrierStatusJSONCommand() CommandDef {
 		Args:           []string{"barrier", "status", "--output", "json"},
 		ExpectSuccess:  true,
 		Timeout:        15 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// =============================================================================
-// Init verb
-// =============================================================================
-
-// BarrierInitCommand builds `quicbaas barrier init` with the supplied
-// strategy. secret is omitted under "none" so callers do not need to
-// remember the per-strategy flag matrix.
-func BarrierInitCommand(strategy, secret string) CommandDef {
-	args := []string{"barrier", "init", "--barrier-strategy", strategy}
-	if secret != "" {
-		args = append(args, "--passphrase", secret)
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier init %s", strategy),
-		Args:           args,
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierInitWithPINsCommand builds `quicbaas barrier init` with the
-// supplied strategy + secret + SO/User PIN pair. Used by the dual-control
-// matrix row.
-func BarrierInitWithPINsCommand(strategy, secret, soPin, userPin string) CommandDef {
-	args := []string{
-		"barrier", "init",
-		"--barrier-strategy", strategy,
-		"--passphrase", secret,
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier init %s (pinned)", strategy),
-		Args:           args,
-		Env:            barrierPINEnv(soPin, userPin),
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// barrierPINEnv carries an SO and a User PIN to the CLI in the
-// environment: no barrier verb takes a PIN on argv (#226). An empty PIN is
-// left out.
-func barrierPINEnv(soPin, userPin string) []string {
-	var env []string
-	if soPin != "" {
-		env = append(env, "QUICBAAS_SO_PIN="+soPin)
-	}
-	if userPin != "" {
-		env = append(env, "QUICBAAS_USER_PIN="+userPin)
-	}
-	return env
-}
-
-// BarrierInitNoneRejectsPINsCommand builds the negative-path command
-// asserting that --so-pin-file/--user-pin-file are rejected under
-// --barrier-strategy=none. The test asserts ExpectSuccess=false and that
-// the PINsNotAllowedError string surfaces in stderr. The CLI refuses the
-// flags before it opens either file, so the paths need not exist.
-func BarrierInitNoneRejectsPINsCommand(soPinFile, userPinFile string) CommandDef {
-	args := []string{
-		"barrier", "init",
-		"--barrier-strategy", "none",
-		"--so-pin-file", soPinFile,
-		"--user-pin-file", userPinFile,
-	}
-	return CommandDef{
-		Name:           "barrier init none rejects pins",
-		Args:           args,
-		ExpectSuccess:  false,
-		ExpectError:    []string{"--so-pin-file/--user-pin-file are not allowed", "barrier-strategy=none"},
-		Timeout:        15 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierInitInvalidStrategyCommand builds the negative-path command
-// asserting an unknown --barrier-strategy is rejected with the canonical
-// validation error from cmd/quicbaas/barrier.go.
-func BarrierInitInvalidStrategyCommand() CommandDef {
-	args := []string{
-		"barrier", "init",
-		"--barrier-strategy", "bogus",
-		"--passphrase", "x",
-	}
-	return CommandDef{
-		Name:           "barrier init invalid strategy",
-		Args:           args,
-		ExpectSuccess:  false,
-		ExpectError:    []string{"none", "passphrase", "shamir"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierInitMissingSecretCommand asserts the canonical "secret required
-// for passphrase/shamir" rule.
-func BarrierInitMissingSecretCommand(strategy string) CommandDef {
-	args := []string{"barrier", "init", "--barrier-strategy", strategy}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier init %s missing secret", strategy),
-		Args:           args,
-		ExpectSuccess:  false,
-		ExpectError:    []string{"--passphrase is required"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierInitSoloPinCommand asserts the dual-control rule: an SO PIN
-// without a User PIN (or the reverse) is rejected. Pass one of the two
-// empty; the other travels in the environment.
-func BarrierInitSoloPinCommand(soPin, userPin string) CommandDef {
-	args := []string{
-		"barrier", "init",
-		"--barrier-strategy", "passphrase",
-		"--passphrase", "pp",
-	}
-	given, missing := "SO PIN", "User PIN"
-	if soPin == "" {
-		given, missing = "User PIN", "SO PIN"
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier init solo %s requires %s", given, missing),
-		Args:           args,
-		Env:            barrierPINEnv(soPin, userPin),
-		ExpectSuccess:  false,
-		ExpectError:    []string{"requires"},
-		Timeout:        10 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
 	}
 }
@@ -258,81 +124,6 @@ func BarrierUnsealMissingSecretCommand() CommandDef {
 }
 
 // =============================================================================
-// Unseal-Shares verb
-// =============================================================================
-
-// BarrierUnsealSharesFlagsCommand builds `barrier unseal-shares` with the
-// supplied shares passed as repeatable --share flags.
-func BarrierUnsealSharesFlagsCommand(shares []string) CommandDef {
-	args := []string{"barrier", "unseal-shares"}
-	for _, s := range shares {
-		args = append(args, "--share", s)
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier unseal-shares (%d flags)", len(shares)),
-		Args:           args,
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierUnsealSharesFileCommand builds `barrier unseal-shares
-// --shares-file <path>` reading the shares from a newline-delimited file.
-func BarrierUnsealSharesFileCommand(path string) CommandDef {
-	return CommandDef{
-		Name:           "barrier unseal-shares (file)",
-		Args:           []string{"barrier", "unseal-shares", "--shares-file", path},
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierUnsealSharesStdinCommand builds `barrier unseal-shares
-// --shares-file -` for piped stdin input. The runner is responsible for
-// piping the shares into stdin via the Stdin field added below.
-func BarrierUnsealSharesStdinCommand() CommandDef {
-	return CommandDef{
-		Name:           "barrier unseal-shares (stdin)",
-		Args:           []string{"barrier", "unseal-shares", "--shares-file", "-"},
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierUnsealSharesBothInputsCommand asserts the mutual-exclusion rule
-// (`--share` and `--shares-file` are not allowed together).
-func BarrierUnsealSharesBothInputsCommand() CommandDef {
-	return CommandDef{
-		Name: "barrier unseal-shares both inputs",
-		Args: []string{
-			"barrier", "unseal-shares",
-			"--share", "a",
-			"--shares-file", "/tmp/x",
-		},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"exactly one of"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierUnsealSharesNoInputsCommand asserts the "at least one of"
-// invariant.
-func BarrierUnsealSharesNoInputsCommand() CommandDef {
-	return CommandDef{
-		Name:           "barrier unseal-shares no inputs",
-		Args:           []string{"barrier", "unseal-shares"},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"is required"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// =============================================================================
 // Seal verb
 // =============================================================================
 
@@ -345,9 +136,9 @@ func BarrierUnsealSharesNoInputsCommand() CommandDef {
 // defaultBarrierUserPin is declared in barrier_test.go.
 const defaultBarrierSOPin = "SO-PIN-TEST-0001"
 
-// barrierSealSOPinEnv is the environment every network `barrier seal` in
-// the suite runs with: the server verifies the SO PIN that init provisioned
-// (defaultBarrierSOPin) before it seals, and the CLI reads it from
+// barrierSealSOPinEnv is the environment every network `barrier seal` and
+// `barrier recovery generate` in the suite runs with: the server verifies the
+// SO PIN that init provisioned (defaultBarrierSOPin) before it acts, and the CLI reads it from
 // QUICBAAS_BARRIER_SO_PIN, which keeps it off argv.
 func barrierSealSOPinEnv() []string {
 	return []string{"QUICBAAS_BARRIER_SO_PIN=" + defaultBarrierSOPin}
@@ -435,98 +226,18 @@ func BarrierSealWithWrongSOPinCommand(soPin string) CommandDef {
 }
 
 // =============================================================================
-// Rekey verb
+// Removed verbs
 // =============================================================================
 
-// BarrierRekeyCommand builds the canonical share-free rekey verb:
-// `barrier rekey --so-pin-file - --threshold <M> --total <N>`, with
-// defaultBarrierSOPin on standard input.
-// No secret travels on the request — the server generates a fresh unseal key
-// and seals new shares to the enrolled Security Officers (qrdb
-// pkg/seal/rekey.go). The per-test daemon provisions defaultBarrierSOPin at
-// init and the server verifies the SO PIN on rekey as it does on seal, so the
-// verb sends the provisioned PIN to reach the backend.
-func BarrierRekeyCommand(threshold, total int) CommandDef {
+// BarrierRemovedVerbCommand invokes a verb that served an operation go-qrdb
+// removed (rekey, unseal-shares, recovery recover). The CLI has no such verb,
+// so the call must fail before any transport is dialled.
+func BarrierRemovedVerbCommand(args ...string) CommandDef {
 	return CommandDef{
-		Name: fmt.Sprintf("barrier rekey --so-pin-file - %d-of-%d", threshold, total),
-		Args: []string{
-			"barrier", "rekey",
-			"--so-pin-file", "-",
-			"--threshold", fmt.Sprintf("%d", threshold),
-			"--total", fmt.Sprintf("%d", total),
-		},
-		Stdin:          defaultBarrierSOPin + "\n",
-		ExpectSuccess:  true,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierRekeyWithoutSOPinCommand builds the rekey verb with the same
-// threshold/total pair as BarrierRekeyCommand but no SO PIN. The server
-// refuses it at the SO-PIN check, before the request reaches the backend.
-func BarrierRekeyWithoutSOPinCommand(threshold, total int) CommandDef {
-	return CommandDef{
-		Name: fmt.Sprintf("barrier rekey (no SO PIN) %d-of-%d", threshold, total),
-		Args: []string{
-			"barrier", "rekey",
-			"--threshold", fmt.Sprintf("%d", threshold),
-			"--total", fmt.Sprintf("%d", total),
-		},
+		Name:           fmt.Sprintf("removed verb %v", args),
+		Args:           append([]string{"barrier"}, args...),
 		ExpectSuccess:  false,
-		Timeout:        30 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierRekeyUnpairedShamirCommand asserts that --threshold without
-// --total (or vice versa) is rejected.
-func BarrierRekeyUnpairedShamirCommand(includeFlag string) CommandDef {
-	args := []string{"barrier", "rekey"}
-	if includeFlag == "--threshold" {
-		args = append(args, "--threshold", "3")
-	} else {
-		args = append(args, "--total", "5")
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier rekey unpaired %s", includeFlag),
-		Args:           args,
-		ExpectSuccess:  false,
-		ExpectError:    []string{"must be supplied together"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierRekeyBadThresholdCommand asserts the "threshold >= 2" rule on the
-// rekey verb.
-func BarrierRekeyBadThresholdCommand() CommandDef {
-	return CommandDef{
-		Name: "barrier rekey threshold=1",
-		Args: []string{
-			"barrier", "rekey",
-			"--threshold", "1",
-			"--total", "3",
-		},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"--threshold must be >= 2"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierRekeyTotalBelowThresholdCommand asserts the "total >= threshold"
-// rule on the rekey verb.
-func BarrierRekeyTotalBelowThresholdCommand() CommandDef {
-	return CommandDef{
-		Name: "barrier rekey total < threshold",
-		Args: []string{
-			"barrier", "rekey",
-			"--threshold", "3",
-			"--total", "2",
-		},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"--total must be >= --threshold"},
+		ExpectError:    []string{"unknown"},
 		Timeout:        10 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
 	}
@@ -537,21 +248,19 @@ func BarrierRekeyTotalBelowThresholdCommand() CommandDef {
 // =============================================================================
 
 // BarrierRecoveryGenerateCommand builds the canonical recovery generate verb:
-// `barrier recovery generate --threshold <M> (defaultBarrierSOPin in
-// QUICBAAS_SO_PIN)
-// --total <N>`. The per-test daemon provisions defaultBarrierSOPin at init and
-// the server verifies the SO PIN on recovery generate as it does on seal and
-// rekey, so the verb sends the provisioned PIN to reach the recovery
-// distributor.
-func BarrierRecoveryGenerateCommand(threshold, total int) CommandDef {
+// `barrier recovery generate --threshold <M>`, with defaultBarrierSOPin in the
+// environment. There is no total: one key goes to each enrolled recovery
+// officer. The per-test daemon provisions that
+// PIN at init and the server verifies it on recovery generate as it does on
+// seal, so the verb sends it to reach the recovery distributor.
+func BarrierRecoveryGenerateCommand(threshold int) CommandDef {
 	return CommandDef{
-		Name: fmt.Sprintf("barrier recovery generate (SO PIN in env) %d-of-%d", threshold, total),
+		Name: fmt.Sprintf("barrier recovery generate (SO PIN in env) threshold=%d", threshold),
 		Args: []string{
 			"barrier", "recovery", "generate",
 			"--threshold", fmt.Sprintf("%d", threshold),
-			"--total", fmt.Sprintf("%d", total),
 		},
-		Env:            barrierPINEnv(defaultBarrierSOPin, ""),
+		Env:            barrierSealSOPinEnv(),
 		ExpectSuccess:  true,
 		Timeout:        30 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
@@ -559,16 +268,15 @@ func BarrierRecoveryGenerateCommand(threshold, total int) CommandDef {
 }
 
 // BarrierRecoveryGenerateWithoutSOPinCommand builds the recovery generate verb
-// with the same threshold/total pair as BarrierRecoveryGenerateCommand but no
+// with the same threshold as BarrierRecoveryGenerateCommand but no
 // SO PIN. The server refuses it at the SO-PIN check, before the request
 // reaches the recovery distributor.
-func BarrierRecoveryGenerateWithoutSOPinCommand(threshold, total int) CommandDef {
+func BarrierRecoveryGenerateWithoutSOPinCommand(threshold int) CommandDef {
 	return CommandDef{
-		Name: fmt.Sprintf("barrier recovery generate (no SO PIN) %d-of-%d", threshold, total),
+		Name: fmt.Sprintf("barrier recovery generate (no SO PIN) threshold=%d", threshold),
 		Args: []string{
 			"barrier", "recovery", "generate",
 			"--threshold", fmt.Sprintf("%d", threshold),
-			"--total", fmt.Sprintf("%d", total),
 		},
 		ExpectSuccess:  false,
 		Timeout:        30 * time.Second,
@@ -584,68 +292,10 @@ func BarrierRecoveryGenerateBadThresholdCommand() CommandDef {
 		Args: []string{
 			"barrier", "recovery", "generate",
 			"--threshold", "1",
-			"--total", "3",
 		},
 		ExpectSuccess:  false,
 		ExpectError:    []string{"--threshold must be >= 2"},
 		Timeout:        10 * time.Second,
 		SkipTransports: barrierTransportsToSkip,
 	}
-}
-
-// BarrierRecoveryRecoverCommand builds `barrier recovery recover` with a
-// repeatable --share flag set.
-func BarrierRecoveryRecoverCommand(shares []string) CommandDef {
-	args := []string{"barrier", "recovery", "recover"}
-	for _, s := range shares {
-		args = append(args, "--share", s)
-	}
-	return CommandDef{
-		Name:           fmt.Sprintf("barrier recovery recover (%d shares)", len(shares)),
-		Args:           args,
-		ExpectSuccess:  true,
-		Timeout:        45 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// BarrierRecoveryRecoverNoSharesCommand asserts the "at least one share
-// required" rule.
-func BarrierRecoveryRecoverNoSharesCommand() CommandDef {
-	return CommandDef{
-		Name:           "barrier recovery recover no shares",
-		Args:           []string{"barrier", "recovery", "recover"},
-		ExpectSuccess:  false,
-		ExpectError:    []string{"one of --share (repeatable) or --shares-file is required"},
-		Timeout:        10 * time.Second,
-		SkipTransports: barrierTransportsToSkip,
-	}
-}
-
-// =============================================================================
-// Suites
-// =============================================================================
-
-// BarrierInitSuite returns an init -> status -> seal -> unseal lifecycle
-// suite for the named strategy. The lifecycle exercises the canonical
-// happy path end-to-end so a regression in any verb surfaces in the same
-// subtest pass that initialised the daemon.
-//
-// secret is required for passphrase/shamir strategies and ignored for
-// "none". soPin / userPin are forwarded under passphrase/shamir only.
-func BarrierInitSuite(strategy, secret, soPin, userPin string) []CommandDef {
-	suite := make([]CommandDef, 0, 4)
-
-	if strategy == "none" {
-		suite = append(suite, BarrierInitCommand("none", ""))
-	} else if soPin != "" && userPin != "" {
-		suite = append(suite, BarrierInitWithPINsCommand(strategy, secret, soPin, userPin))
-	} else {
-		suite = append(suite, BarrierInitCommand(strategy, secret))
-	}
-	// status MUST report the post-init strategy.
-	statusCmd := BarrierStatusCommand()
-	statusCmd.ExpectOutput = []string{strategy}
-	suite = append(suite, statusCmd)
-	return suite
 }

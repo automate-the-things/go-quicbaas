@@ -130,7 +130,6 @@ func seedPersistentDatabase(t *testing.T, dbRoot string) {
 	seed := qrdbsdk.NewManager(slog.Default(), dbRoot)
 	_, err := seed.Create(qrdbsdk.DatabaseConfig{
 		Name:    seededDatabaseName,
-		Engine:  qrdbsdk.EngineKV,
 		Backend: qrdbsdk.BackendPebble,
 	})
 	require.NoError(t, err, "seeding a persistent tenant database must succeed")
@@ -152,7 +151,7 @@ func requireDatabasesRecoverable(t *testing.T, dbRoot string) {
 	t.Helper()
 
 	reopened := qrdbsdk.NewManager(slog.Default(), dbRoot)
-	require.NoError(t, reopened.OpenAll(),
+	require.NoError(t, reopened.OpenAll(context.Background()),
 		"a fresh manager must be able to recover the databases the server released")
 	t.Cleanup(func() {
 		require.NoError(t, reopened.Close(), "the verifying manager must release the database again")

@@ -125,6 +125,32 @@ func CloseShared() {
 	}
 }
 
+// servicePrincipal is the service principal the test node's embedded client
+// runs as.
+const servicePrincipal = "quicbaas-qrdbnode"
+
+// servicePermissions are the permissions granted to servicePrincipal: the
+// guarded writes of the transaction plane and the read of each committed
+// key's version at the commit revision, the KV reads and writes, the
+// revision read a versioned KV read makes, and the leases the placement
+// registry holds its members under.
+var servicePermissions = []qrdbsdk.Permission{
+	"transaction:execute",
+	"mvcc:get_at_revision",
+	"mvcc:get_revision",
+	"mvcc:put_with_lease",
+	"lease:grant",
+	"lease:revoke",
+	"lease:keepalive",
+	"lease:ttl",
+	"kv:put",
+	"kv:get",
+	"kv:delete",
+	"kv:list",
+	"kv:exists",
+	"kv:range",
+}
+
 // boot starts a one-member cluster in dir.
 func boot(dir string) (*Node, error) {
 	addr, err := reservedAddr()
@@ -135,7 +161,7 @@ func boot(dir string) (*Node, error) {
 	cfg := &qrdbsdk.DaemonConfig{}
 	cfg.Raft.DataDir = dir
 	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
-		{Name: "default", Engine: "mvcc", Backend: "memory"},
+		{Name: "default", Backend: "memory"},
 	}
 	// Every listener off: only the embedded transport is needed.
 	cfg.Protocols.REST = false
@@ -154,8 +180,26 @@ func boot(dir string) (*Node, error) {
 	// caller's whole per-operation deadline (go-quicbaas#1340). Without
 	// fsync the order Raft commits proposals in — the only thing an
 	// arbitration test asserts — is unchanged.
-	node, err := sdknode.NewClusteredNode(context.Background(), cfg, map[uint64]string{1: addr}, nil,
-		sdknode.WithNoSyncWrites())
+	//
+	// The embedded client authorizes every call like any caller's, so the
+	// tests' calls run as a test-only service principal holding exactly the
+	// transaction and KV permissions these tests use. Each call made through
+	// Node.Client() is bound to that principal by the context binder.
+	//
+	// The principal lives in the system tenant and these permissions are
+	// self-scoped, so the binder runs every call in the system tenant even
+	// when the code under test bound another one. The node runs without
+	// tenant isolation, so the keyspace a call reaches is the same either
+	// way; what these tests assert is the store's arbitration, not tenancy.
+	qrdbsdk.RegisterPermissionRoleGrant(servicePrincipal, servicePermissions...)
+	var node *sdknode.Node
+	binder := func(ctx context.Context) (context.Context, error) {
+		return node.ServiceContext(qrdbsdk.ContextWithTenant(ctx, qrdbsdk.SystemTenantID))
+	}
+	node, err = sdknode.NewClusteredNode(context.Background(), cfg, map[uint64]string{1: addr}, nil,
+		sdknode.WithNoSyncWrites(),
+		sdknode.WithServicePrincipal(servicePrincipal),
+		sdknode.WithContextBinder(binder))
 	if err != nil {
 		return nil, err
 	}

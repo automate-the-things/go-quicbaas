@@ -63,13 +63,28 @@ func TestSecretsAtRestEncrypted(t *testing.T) {
 	}
 }
 
-// TestNodeBarrier_AbsentIsNil: without a node, and with a node that runs
-// without a seal, the barrier is a plain nil and not a nil inside an interface.
+// TestNodeBarrier_AbsentIsNil: without a node the barrier is a plain nil and
+// not a nil inside an interface.
 func TestNodeBarrier_AbsentIsNil(t *testing.T) {
 	srv := withTempServer(t)
 	assert.True(t, srv.nodeBarrier() == nil, "no node")
-	withSecretsTestNode(t, srv)
-	assert.True(t, srv.nodeBarrier() == nil, "a node without a seal")
+}
+
+// TestNodeBarrier_WithoutSealEncryptsNothing: a node that runs without a seal
+// has a barrier that reports the strategy none, so its secrets count as not
+// encrypted.
+func TestNodeBarrier_WithoutSealEncryptsNothing(t *testing.T) {
+	srv := withSecretsTestNode(t, withTempServer(t))
+	barrier := srv.nodeBarrier()
+	require.NotNil(t, barrier)
+	status, err := barrier.BarrierStatus(context.Background())
+	require.NoError(t, err)
+	require.NotNil(t, status)
+	assert.Equal(t, string(qrdbsdk.StrategyNone), status.Strategy)
+
+	encrypted, err := secretsAtRestEncrypted(context.Background(), barrier)
+	require.NoError(t, err)
+	assert.False(t, encrypted)
 }
 
 func TestStartSecrets_WithoutSealRefuses(t *testing.T) {

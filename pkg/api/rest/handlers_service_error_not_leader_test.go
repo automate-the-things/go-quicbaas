@@ -291,7 +291,9 @@ func TestHandleServiceError_LeaderLoss(t *testing.T) {
 // so CreateTenant's rollback of the refused creation fails.
 type refusingEngine struct{}
 
-func (refusingEngine) CreateTenant(context.Context, string, string, string) error { return nil }
+func (refusingEngine) CreateTenant(context.Context, string, string, string, ...qrdbsdk.CreateTenantOption) error {
+	return nil
+}
 
 func (refusingEngine) DeleteTenant(context.Context, string) error {
 	return stderrors.New("engine delete refused by peer node-b")

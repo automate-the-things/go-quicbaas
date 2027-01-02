@@ -81,7 +81,8 @@ func NewSoftwarePasskey(rpID, origin string) (*SoftwarePasskey, error) {
 }
 
 // CredentialID returns the credential ID, base64url-encoded without padding,
-// the form the daemon uses as the credential's lookup key.
+// the form the WebAuthn ceremony and credential listing report. The login
+// lookup key is the raw ID this decodes to.
 func (p *SoftwarePasskey) CredentialID() string {
 	return base64.RawURLEncoding.EncodeToString(p.cred.ID)
 }

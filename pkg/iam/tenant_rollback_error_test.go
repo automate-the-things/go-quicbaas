@@ -87,7 +87,7 @@ type faultyEngine struct {
 	created, deleted                      bool
 }
 
-func (e *faultyEngine) CreateTenant(context.Context, string, string, string) error {
+func (e *faultyEngine) CreateTenant(context.Context, string, string, string, ...qrdbsdk.CreateTenantOption) error {
 	e.created = true
 	return nil
 }

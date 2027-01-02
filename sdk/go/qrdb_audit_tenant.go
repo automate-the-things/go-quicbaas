@@ -7,6 +7,7 @@ import (
 	"context"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	qbtransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -30,6 +31,18 @@ func (c *qrdbEmbeddedTenantAuditClient) EmitAudit(ctx context.Context, ev QRDBAu
 // QueryAudit forwards to go-qrdb's QueryAudit with the caller's tenant bound.
 func (c *qrdbEmbeddedTenantAuditClient) QueryAudit(ctx context.Context, f QRDBAuditFilter) (*QRDBAuditPage, error) {
 	return c.inner.QueryAudit(qrdbAuditTenantContext(ctx), f)
+}
+
+// VerifyChain forwards to go-qrdb's VerifyChain with the caller's tenant
+// bound.
+func (c *qrdbEmbeddedTenantAuditClient) VerifyChain(ctx context.Context) (*qrdbtransport.AuditVerifyResult, error) {
+	return c.inner.VerifyChain(qrdbAuditTenantContext(ctx))
+}
+
+// VerifyReplicatedChain forwards to go-qrdb's VerifyReplicatedChain with the
+// caller's tenant bound.
+func (c *qrdbEmbeddedTenantAuditClient) VerifyReplicatedChain(ctx context.Context, tenantID string) (*qrdbtransport.ChainContinuityResult, error) {
+	return c.inner.VerifyReplicatedChain(qrdbAuditTenantContext(ctx), tenantID)
 }
 
 // qrdbAuditTenantContext keeps a tenant already bound under go-qrdb's key;

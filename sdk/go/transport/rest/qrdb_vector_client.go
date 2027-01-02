@@ -41,6 +41,11 @@ func (c *QRDBVectorClient) CreateNamespace(ctx context.Context, req *qrdbtranspo
 	return qrdbVectorPost[qrdbtransport.CreateNamespaceResponse](ctx, c.t, "CreateNamespace", "/vector/namespace", req)
 }
 
+// UpdateNamespace changes a namespace's index parameters and metadata in place.
+func (c *QRDBVectorClient) UpdateNamespace(ctx context.Context, req *qrdbtransport.UpdateNamespaceRequest) (*qrdbtransport.UpdateNamespaceResponse, error) {
+	return qrdbVectorPost[qrdbtransport.UpdateNamespaceResponse](ctx, c.t, "UpdateNamespace", "/vector/namespace/update", req)
+}
+
 // DeleteNamespace deletes a namespace and every vector in it.
 func (c *QRDBVectorClient) DeleteNamespace(ctx context.Context, req *qrdbtransport.DeleteNamespaceRequest) (*qrdbtransport.DeleteNamespaceResponse, error) {
 	return qrdbVectorPost[qrdbtransport.DeleteNamespaceResponse](ctx, c.t, "DeleteNamespace", "/vector/namespace/delete", req)

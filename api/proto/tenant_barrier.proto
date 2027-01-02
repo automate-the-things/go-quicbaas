@@ -20,7 +20,7 @@ syntax = "proto3";
 package quicbaas.tenant.v1;
 
 import "google/protobuf/empty.proto";
-import "pkg/api/grpc/proto/qrdbv1/authz.proto";
+import "qrdb/v1/permission.proto";
 
 option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto;proto";
 
@@ -44,13 +44,6 @@ service TenantBarrier {
   // Unseal unseals the per-tenant barrier with a single key (passphrase
   // strategy). Empty key material is rejected by qrdb.
   rpc Unseal(TenantBarrierUnsealRequest) returns (google.protobuf.Empty) {
-      option (qrdb.v1.permission) = "tenant_barrier:unseal";
-  }
-
-  // UnsealShare submits a single Shamir share toward the per-tenant barrier's
-  // quorum threshold. Unseals automatically once enough distinct shares have
-  // been submitted.
-  rpc UnsealShare(TenantBarrierUnsealShareRequest) returns (TenantBarrierUnsealProgress) {
       option (qrdb.v1.permission) = "tenant_barrier:unseal";
   }
 
@@ -130,29 +123,6 @@ message TenantBarrierUnsealRequest {
   string tenant_id = 1;
   // key is the raw unseal key (passphrase bytes).
   bytes key = 2;
-}
-
-// TenantBarrierUnsealShareRequest carries one Shamir share.
-message TenantBarrierUnsealShareRequest {
-  // tenant_id identifies the target tenant.
-  string tenant_id = 1;
-  // share is the Shamir share value.
-  string share = 2;
-}
-
-// TenantBarrierUnsealProgress reports quorum progress for a Shamir unseal.
-message TenantBarrierUnsealProgress {
-  // tenant_id echoes the target tenant.
-  string tenant_id = 1;
-  // required is the number of shares required to reach the threshold.
-  int32 required = 2;
-  // submitted is the number of distinct shares submitted so far.
-  int32 submitted = 3;
-  // complete is true when the threshold has been reached and the barrier
-  // has been unsealed.
-  bool complete = 4;
-  // sealed reflects whether the barrier is still sealed after this share.
-  bool sealed = 5;
 }
 
 // TenantBarrierSealRequest seals the barrier for tenant_id.

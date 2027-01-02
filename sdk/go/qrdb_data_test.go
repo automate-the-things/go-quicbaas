@@ -218,12 +218,12 @@ type reachedBatchService struct {
 	reached bool
 }
 
-func (s *reachedBatchService) Execute(_ context.Context, ops []qrdbservice.Op) ([]qrdbservice.OpResponse, error) {
+func (s *reachedBatchService) Execute(_ context.Context, ops []qrdbservice.Op) (*qrdbservice.BatchResponse, error) {
 	s.reached = true
-	return make([]qrdbservice.OpResponse, len(ops)), nil
+	return &qrdbservice.BatchResponse{Responses: make([]qrdbservice.OpResponse, len(ops))}, nil
 }
 
-func (s *reachedBatchService) ExecuteWithMode(ctx context.Context, ops []qrdbservice.Op, _ qrdbsdk.WriteMode) ([]qrdbservice.OpResponse, error) {
+func (s *reachedBatchService) ExecuteWithMode(ctx context.Context, ops []qrdbservice.Op, _ qrdbsdk.WriteMode) (*qrdbservice.BatchResponse, error) {
 	return s.Execute(ctx, ops)
 }
 
@@ -724,6 +724,15 @@ func TestQRDBData_UnixCarriesBearerToken(t *testing.T) {
 		mu.Lock()
 		seen = append(seen, strings.Join(md.Get("authorization"), ","))
 		mu.Unlock()
+		// The real server serves the connect-time Health probe without a
+		// token; every other method needs one.
+		if method, _ := grpc.MethodFromServerStream(stream); method == healthMethod {
+			var req emptypb.Empty
+			if err := stream.RecvMsg(&req); err != nil {
+				return err
+			}
+			return stream.SendMsg(&qrdbv1.HealthResponse{Status: "ok"})
+		}
 		if got := md.Get("authorization"); len(got) != 1 || got[0] != "Bearer "+token {
 			return status.Error(codes.Unauthenticated, "bearer token required")
 		}
@@ -788,6 +797,15 @@ func TestQRDBData_GRPCCarriesBearerToken(t *testing.T) {
 		mu.Lock()
 		seen = append(seen, strings.Join(md.Get("authorization"), ","))
 		mu.Unlock()
+		// The real server serves the connect-time Health probe without a
+		// token; every other method needs one.
+		if method, _ := grpc.MethodFromServerStream(stream); method == healthMethod {
+			var req emptypb.Empty
+			if err := stream.RecvMsg(&req); err != nil {
+				return err
+			}
+			return stream.SendMsg(&qrdbv1.HealthResponse{Status: "ok"})
+		}
 		if got := md.Get("authorization"); len(got) != 1 || got[0] != "Bearer "+token {
 			return status.Error(codes.Unauthenticated, "bearer token required")
 		}
@@ -856,6 +874,15 @@ func (s *putIfAbsentServer) handler(token string) grpc.StreamHandler {
 		s.methods = append(s.methods, method)
 		s.auths = append(s.auths, strings.Join(md.Get("authorization"), ","))
 		s.mu.Unlock()
+		// The real server serves the connect-time Health probe without a
+		// token; every other method needs one.
+		if method == healthMethod {
+			var req emptypb.Empty
+			if err := stream.RecvMsg(&req); err != nil {
+				return err
+			}
+			return stream.SendMsg(&qrdbv1.HealthResponse{Status: "ok"})
+		}
 		if token != "" {
 			if got := md.Get("authorization"); len(got) != 1 || got[0] != "Bearer "+token {
 				return status.Error(codes.Unauthenticated, "bearer token required")

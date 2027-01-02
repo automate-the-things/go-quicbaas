@@ -43,8 +43,9 @@ import (
 // posture: an operator-supplied server cert and CA (QUICBAAS_SECURITY_TLS_*),
 // optional mTLS, the platform xkms CA the node generates for itself, and the
 // IAM settings of newIntegrationLikeNode. It returns the server, its IAM
-// components and the operator cert, which clients pin as their root.
-func newOperatorTLSIntegrationNode(t *testing.T) (*Server, service.IAMComponents, *x509.Certificate) {
+// components and the operator cert, which clients pin as their root. Each
+// configure function runs before the CA and TLS are initialized.
+func newOperatorTLSIntegrationNode(t *testing.T, configure ...func(*Server)) (*Server, service.IAMComponents, *x509.Certificate) {
 	t.Helper()
 	setupOIDCTestXKMS(t)
 	srv := withTempServer(t)
@@ -72,6 +73,9 @@ func newOperatorTLSIntegrationNode(t *testing.T) (*Server, service.IAMComponents
 	srv.config.IAM.PIVLogin.AllowUnattested = true
 	adminCertPath, _ := writeBootstrapPIVCert(t)
 	srv.config.Auth.BootstrapAdminPIVCertPath = adminCertPath
+	for _, fn := range configure {
+		fn(srv)
+	}
 	require.NoError(t, srv.initializeCA(), "initializeCA")
 	wireCAAdapter(t, srv)
 
@@ -231,7 +235,7 @@ func assertCertNamesTenant(t *testing.T, clientCert tls.Certificate, tenantID st
 	require.NoError(t, err)
 	id, err := qrdbsdk.TenantFromCert(leaf, testTrustDomain)
 	if assert.NoError(t, err, "the admin certificate names its tenant") {
-		assert.Equal(t, tenantID, id.TenantID)
+		assert.Equal(t, tenantID, id)
 	}
 }
 

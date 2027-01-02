@@ -63,6 +63,30 @@ func (c *QRDBVectorClient) CreateNamespace(ctx context.Context, req *qrdbtranspo
 	return &out, nil
 }
 
+// UpdateNamespace calls qrdb_vector_update_namespace.
+func (c *QRDBVectorClient) UpdateNamespace(ctx context.Context, req *qrdbtransport.UpdateNamespaceRequest) (*qrdbtransport.UpdateNamespaceResponse, error) {
+	const op = "UpdateNamespace"
+	if req == nil {
+		return nil, qvecNilRequest(op)
+	}
+	a := newQVecArgs(op, req.Namespace, 0)
+	if req.Dimension != 0 {
+		a.args["dimension"] = req.Dimension
+	}
+	if len(req.IndexConfig) > 0 {
+		a.json("index_config", req.IndexConfig)
+	}
+	if len(req.Metadata) > 0 {
+		a.json("metadata", req.Metadata)
+	}
+	raw, err := qvecCall[qrdbservice.UpdateNamespaceResponse](ctx, c.t, "qrdb_vector_update_namespace", a)
+	if err != nil {
+		return nil, err
+	}
+	out := qrdbtransport.UpdateNamespaceResponse(*raw)
+	return &out, nil
+}
+
 // DeleteNamespace calls qrdb_vector_delete_namespace.
 func (c *QRDBVectorClient) DeleteNamespace(ctx context.Context, req *qrdbtransport.DeleteNamespaceRequest) (*qrdbtransport.DeleteNamespaceResponse, error) {
 	const op = "DeleteNamespace"
@@ -135,8 +159,12 @@ func (c *QRDBVectorClient) UpsertVector(ctx context.Context, req *qrdbtransport.
 	if err != nil {
 		return nil, err
 	}
-	out := qrdbtransport.UpsertVectorResponse(*raw)
-	return &out, nil
+	return &qrdbtransport.UpsertVectorResponse{
+		ID:        raw.ID,
+		Version:   raw.Version,
+		Timestamp: raw.Timestamp,
+		Success:   raw.Success,
+	}, nil
 }
 
 // GetVector calls qrdb_vector_get. The tool always returns the vector and its

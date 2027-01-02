@@ -149,19 +149,6 @@ type KMSConfig = config.KMSConfig
 // KMSBackendType is an alias for go-xkms's BackendType used in KMS configuration.
 type KMSBackendType = config.BackendType
 
-// KMSAVRConfig configures the trusted-firmware device backend (KMSBackendAVR): its serial port, baud rate, key common name and request timeout. It is KMSConfig.AVR.
-type KMSAVRConfig = config.AVRBackendConfig
-
-// AVRPortOpener opens a trusted-firmware device's serial port at a baud rate.
-// The SDK links no device transport: an embedding application that configures
-// KMSBackendAVR supplies its own and composes it with SetAVRPortOpener.
-type AVRPortOpener = server.AVRPortOpener
-
-// SetAVRPortOpener composes the serial transport of the KMSBackendAVR device
-// backend. Call it before NewServer's Start resolves the KMS backend; without
-// it an avr backend is refused with a BackendConstructError.
-var SetAVRPortOpener = server.SetAVRPortOpener
-
 // SecretsConfig contains configuration for the secrets engine.
 type SecretsConfig = config.SecretsConfig
 
@@ -381,8 +368,4 @@ var (
 
 	// KMSBackendVault uses HashiCorp Vault.
 	KMSBackendVault = config.BackendTypeVault
-
-	// KMSBackendAVR uses a trusted-firmware device (go-xkms's AVR backend) on its
-	// serial port. quicbaasd composes the serial transport; the SDK links none.
-	KMSBackendAVR = config.BackendTypeAVR
 )

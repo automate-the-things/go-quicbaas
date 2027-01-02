@@ -28,9 +28,50 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	sdkmcp "github.com/jeremyhahn/go-quicbaas/sdk/go/transport/mcp"
 )
+
+// derivedToolServices are the module services whose SDK verbs call the MCP
+// tools the node derives from their unary gRPC methods (go-qrdb's module
+// tool registrar). Those tools are registered by derivation, not in this
+// package's registry.
+var derivedToolServices = []*grpc.ServiceDesc{
+	&pb.ParameterStore_ServiceDesc,
+	&pb.AccountService_ServiceDesc,
+	&pb.PromptService_ServiceDesc,
+	&pb.AgentCatalogService_ServiceDesc,
+	&pb.AttestationService_ServiceDesc,
+	&pb.DynamicSecretsService_ServiceDesc,
+	&pb.EmbeddingService_ServiceDesc,
+	&pb.MessagingService_ServiceDesc,
+	&pb.ObjectStorageAdmin_ServiceDesc,
+	&pb.ProjectService_ServiceDesc,
+	&pb.RAGService_ServiceDesc,
+	&pb.RegistryService_ServiceDesc,
+	&pb.SchedulerService_ServiceDesc,
+	&pb.SDLCService_ServiceDesc,
+	&pb.SSHService_ServiceDesc,
+	&pb.ServicesService_ServiceDesc,
+}
+
+// registeredOrDerivedToolNames is the registry's tool names plus the derived
+// tools of derivedToolServices, named as go-qrdb names them.
+func registeredOrDerivedToolNames(t *testing.T) map[string]struct{} {
+	t.Helper()
+	names := make(map[string]struct{})
+	for _, name := range registeredToolNames(t) {
+		names[name] = struct{}{}
+	}
+	for _, desc := range derivedToolServices {
+		for _, md := range desc.Methods {
+			names[strings.NewReplacer(".", "_").Replace(desc.ServiceName)+"_"+md.MethodName] = struct{}{}
+		}
+	}
+	return names
+}
 
 // sdkClientRoot is the directory holding every SDK service client. Every call
 // those clients make to transport.Request(ctx, service, method, req) becomes an
@@ -197,10 +238,7 @@ var sdkCallsWithoutMCPTool = map[sdkCall]string{
 // from a hand-maintained table, so a new SDK verb is covered the moment it is
 // written.
 func TestSDKToolNameContract(t *testing.T) {
-	registered := make(map[string]struct{})
-	for _, name := range registeredToolNames(t) {
-		registered[name] = struct{}{}
-	}
+	registered := registeredOrDerivedToolNames(t)
 
 	calls := discoverSDKCalls(t)
 	require.NotEmpty(t, calls, "no SDK transport calls discovered - the AST scan is broken, not the SDK")
@@ -212,13 +250,6 @@ func TestSDKToolNameContract(t *testing.T) {
 			continue
 		}
 		if _, exempt := sdkCallsWithoutMCPTool[call]; exempt {
-			continue
-		}
-		// Verbs whose tool exists only in some builds. The ledger above is
-		// unconditional because it records product DEBT, which does not
-		// depend on how the binary was compiled; this one records ABSENCE BY
-		// CONFIGURATION, which does. See featureGatedSDKCalls.
-		if _, gated := featureGatedSDKCalls[call]; gated {
 			continue
 		}
 		missing = append(missing, fmt.Sprintf("%s -> %q", call, toolName))
@@ -236,35 +267,24 @@ func TestSDKToolNameContract(t *testing.T) {
 // TestSDKToolNameContract_NoStaleExemptions keeps the exemption list honest:
 // an entry must name a real SDK call that really has no registered tool.
 func TestSDKToolNameContract_NoStaleExemptions(t *testing.T) {
-	registered := make(map[string]struct{})
-	for _, name := range registeredToolNames(t) {
-		registered[name] = struct{}{}
-	}
+	registered := registeredOrDerivedToolNames(t)
 
 	known := make(map[sdkCall]struct{})
 	for _, call := range discoverSDKCalls(t) {
 		known[call] = struct{}{}
 	}
 
-	// The feature-gated map is held to the SAME standard, and by the same
-	// loop: an exemption that outlives its reason is how a ledger stops being
-	// evidence and starts being noise. If a no-rag build ever registers the
-	// RAG tools, or the SDK drops the verb, this fails instead of quietly
-	// excusing something that no longer needs excusing.
-	ledgers := []map[sdkCall]string{sdkCallsWithoutMCPTool, featureGatedSDKCalls}
-	for _, ledger := range ledgers {
-		for call, reason := range ledger {
-			if reason == "" {
-				t.Errorf("exemption %s has no reason", call)
-			}
-			if _, ok := known[call]; !ok {
-				t.Errorf("stale exemption %s: no such SDK transport call - remove it", call)
-				continue
-			}
-			if _, ok := registered[sdkmcp.ToolName(call.Service, call.Method)]; ok {
-				t.Errorf("unnecessary exemption %s: tool %q is registered - remove it",
-					call, sdkmcp.ToolName(call.Service, call.Method))
-			}
+	for call, reason := range sdkCallsWithoutMCPTool {
+		if reason == "" {
+			t.Errorf("exemption %s has no reason", call)
+		}
+		if _, ok := known[call]; !ok {
+			t.Errorf("stale exemption %s: no such SDK transport call - remove it", call)
+			continue
+		}
+		if _, ok := registered[sdkmcp.ToolName(call.Service, call.Method)]; ok {
+			t.Errorf("unnecessary exemption %s: tool %q is registered - remove it",
+				call, sdkmcp.ToolName(call.Service, call.Method))
 		}
 	}
 }

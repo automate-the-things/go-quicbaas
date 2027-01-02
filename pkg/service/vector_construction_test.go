@@ -176,6 +176,82 @@ func TestNewVectorService_LoadNamespacesError(t *testing.T) {
 	assert.Contains(t, err.Error(), "load namespaces failed")
 }
 
+type vecServiceCtxKey struct{}
+
+// TestNewVectorService_BootLoadRunsOnTheBoundContext pins that the boot load
+// of the namespaces runs on the context the WithVectorServiceContext binder
+// returns, derived from the system tenant's.
+func TestNewVectorService_BootLoadRunsOnTheBoundContext(t *testing.T) {
+	storage := newVecMockStorage()
+	var loadCtx context.Context
+	storage.listNamespacesFn = func(ctx context.Context) ([]interfaces.VectorNamespaceInfo, error) {
+		loadCtx = ctx
+		return nil, nil
+	}
+	binds := 0
+	bind := func(ctx context.Context) (context.Context, error) {
+		binds++
+		return context.WithValue(ctx, vecServiceCtxKey{}, "service"), nil
+	}
+
+	svc, err := NewVectorService(storage, newVecTestLogger(), WithVectorServiceContext(bind))
+	require.NoError(t, err)
+	require.NotNil(t, svc)
+
+	assert.Equal(t, 1, binds)
+	require.NotNil(t, loadCtx, "the boot load must list the namespaces")
+	assert.Equal(t, "service", loadCtx.Value(vecServiceCtxKey{}), "the load must run on the bound context")
+	tenant, err := tenantctx.FromContext(loadCtx, "test")
+	require.NoError(t, err)
+	assert.True(t, tenantctx.IsSystem(tenant), "the bound context must keep the system tenant")
+}
+
+// TestNewVectorService_BootLoadBindErrorFails pins that a refused bind fails
+// construction before storage is called.
+func TestNewVectorService_BootLoadBindErrorFails(t *testing.T) {
+	storage := newVecMockStorage()
+	calls := 0
+	storage.listNamespacesFn = func(ctx context.Context) ([]interfaces.VectorNamespaceInfo, error) {
+		calls++
+		return nil, nil
+	}
+	refused := errors.New("no service principal")
+	bind := func(context.Context) (context.Context, error) { return nil, refused }
+
+	svc, err := NewVectorService(storage, newVecTestLogger(), WithVectorServiceContext(bind))
+	require.Error(t, err)
+	assert.ErrorIs(t, err, refused)
+	assert.Nil(t, svc)
+	assert.Zero(t, calls, "storage must not be called when the bind is refused")
+}
+
+// TestVectorService_CallerListDoesNotUseTheBinder pins that a call made for
+// a caller keeps the caller's own context: only the boot load binds.
+func TestVectorService_CallerListDoesNotUseTheBinder(t *testing.T) {
+	storage := newVecMockStorage()
+	var ctxs []context.Context
+	storage.listNamespacesFn = func(ctx context.Context) ([]interfaces.VectorNamespaceInfo, error) {
+		ctxs = append(ctxs, ctx)
+		return nil, nil
+	}
+	binds := 0
+	bind := func(ctx context.Context) (context.Context, error) {
+		binds++
+		return context.WithValue(ctx, vecServiceCtxKey{}, "service"), nil
+	}
+
+	svc, err := NewVectorService(storage, newVecTestLogger(), WithVectorServiceContext(bind))
+	require.NoError(t, err)
+	require.Equal(t, 1, binds)
+
+	_, err = svc.ListNamespaces(tenantctx.WithSystem(context.Background()), &ListNamespacesRequest{})
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, binds, "a caller's call must not go through the binder")
+	require.Len(t, ctxs, 2)
+	assert.Nil(t, ctxs[1].Value(vecServiceCtxKey{}), "a caller's call must run on the caller's context")
+}
+
 // =============================================================================
 // Functional Options Tests
 // =============================================================================

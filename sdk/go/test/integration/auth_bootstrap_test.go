@@ -66,7 +66,7 @@ var dataPlaneScopes = []string{
 	"keys:get", "keys:list", "keys:create", "keys:delete",
 
 	// Certificate / trust / ACME control plane.
-	"certs:read", "certs:list", "certs:generate", "certs:revoke",
+	"certs:read", "certs:list", "certs:issue", "certs:revoke",
 
 	// Secret / named-credential rotation.
 	"credentials:retrieve", "credentials:list", "credentials:store", "credentials:delete",

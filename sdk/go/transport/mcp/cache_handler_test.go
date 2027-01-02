@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/cache"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 )
@@ -461,8 +462,9 @@ func TestCacheMCP_ToolNames(t *testing.T) {
 			}
 		}
 	}
-	if got := ToolName("quicbaas.Embedding", "ClearCache"); got != "quicbaas_embedding_cache_clear" {
-		t.Errorf("ToolName(quicbaas.Embedding, ClearCache) = %q, want quicbaas_embedding_cache_clear", got)
+	embeddingClear := derivedToolName(pb.EmbeddingService_EmbeddingClearCache_FullMethodName)
+	if got := ToolName("quicbaas.Embedding", "ClearCache"); got != embeddingClear {
+		t.Errorf("ToolName(quicbaas.Embedding, ClearCache) = %q, want %q", got, embeddingClear)
 	}
 	if isMCPCacheService("quicbaas.Embedding") {
 		t.Error("isMCPCacheService accepts the embedding service")

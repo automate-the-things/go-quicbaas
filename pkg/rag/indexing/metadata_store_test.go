@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
@@ -325,7 +326,7 @@ func TestMetadataStore_CollisionKeepsTheOtherFile(t *testing.T) {
 }
 
 func TestMetadataStore_List_FailsWithoutIndexes(t *testing.T) {
-	engine := qrdbsdk.NewMemoryStorage()
+	engine := qrdbstorage.NewMemoryStorage()
 	t.Cleanup(func() { _ = engine.Close() })
 	store := newTestMetadataStore(t, kvstore.NewEntityStore(engine))
 	ctx := context.Background()

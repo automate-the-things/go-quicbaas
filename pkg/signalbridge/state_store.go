@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
@@ -85,7 +85,7 @@ func (r *accountRecord) RecordName() string { return accountName }
 // per record, readable by the owner only. Each save is on disk when it
 // returns.
 type FileStateStore struct {
-	engine        qrdbsdk.Storage
+	engine        qrdbstorage.Storage
 	conversations *kvstore.NamedDAO[*conversationRecord]
 	accounts      *kvstore.NamedDAO[*accountRecord]
 }
@@ -97,7 +97,7 @@ func NewFileStateStore(statePath string) (*FileStateStore, error) {
 	if statePath == "" {
 		return nil, newError(op, ErrKindInvalidInput, "state path is required")
 	}
-	engine, err := qrdbsdk.NewFileStorage(filepath.Join(statePath, stateDirName))
+	engine, err := qrdbstorage.NewFileStorage(filepath.Join(statePath, stateDirName))
 	if err != nil {
 		return nil, wrapError(op, ErrKindStorage, err, "open state directory")
 	}

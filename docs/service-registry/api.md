@@ -8,10 +8,10 @@ the JSON transports carry them as **decimal strings**.
 
 | Verb | Permission | gRPC (`quicbaas.registry.v1.RegistryService`) | REST / QUIC | MCP tool |
 |---|---|---|---|---|
-| Register | `service_registry:register` | `Register` | `POST /api/v1/registry/instances` → 201 | `quicbaas_registry_register` |
-| Renew | `service_registry:register` | `Renew` | `POST /api/v1/registry/leases/{lease_id}/renew` | `quicbaas_registry_renew` |
-| Deregister | `service_registry:register` | `Deregister` | `DELETE /api/v1/registry/leases/{lease_id}` → 204 | `quicbaas_registry_deregister` |
-| Resolve | `service_registry:read` | `Resolve` | `GET /api/v1/registry/services/{service}` | `quicbaas_registry_resolve` |
+| Register | `service_registry:register` | `Register` | `POST /api/v1/registry/instances` → 201 | `quicbaas_registry_v1_RegistryService_Register` |
+| Renew | `service_registry:register` | `Renew` | `POST /api/v1/registry/leases/{lease_id}/renew` | `quicbaas_registry_v1_RegistryService_Renew` |
+| Deregister | `service_registry:register` | `Deregister` | `DELETE /api/v1/registry/leases/{lease_id}` → 204 | `quicbaas_registry_v1_RegistryService_Deregister` |
+| Resolve | `service_registry:read` | `Resolve` | `GET /api/v1/registry/services/{service}` | `quicbaas_registry_v1_RegistryService_Resolve` |
 | Watch | `service_registry:read` | `Watch` (server stream) | `GET /api/v1/registry/services/{service}/watch?from_revision=N` (SSE) | `quicbaas_registry_watch` (long poll) |
 
 Unix is gRPC over the domain socket; QUIC is the REST dialect over HTTP/3; the

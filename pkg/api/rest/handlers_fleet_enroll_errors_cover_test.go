@@ -23,6 +23,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -67,6 +68,7 @@ func TestHandleAgentRegister_InvalidJSON(t *testing.T) {
 	cert := agentRegisterTestPeerCert(t, "acme", "agent01")
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, agentRegisterReq(t, "{bad", cert))
+	// 3433 open question 7
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -75,6 +77,7 @@ func TestHandleAgentRegister_MissingTenant(t *testing.T) {
 	cert := agentRegisterTestPeerCert(t, "acme", "agent01")
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, agentRegisterReq(t, `{"tenant_id":""}`, cert))
+	// 3433 open question 7
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
@@ -84,25 +87,33 @@ func TestHandleAgentRegister_TenantMismatch(t *testing.T) {
 	cert := agentRegisterTestPeerCert(t, "acme", "agent01")
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, agentRegisterReq(t, `{"tenant_id":"other"}`, cert))
+	// 3433 open question 7
 	assert.Equal(t, http.StatusForbidden, w.Code)
 }
 
 func TestHandleAgentRegister_CertMissingTenant(t *testing.T) {
 	srv := newFleetEnrollTestServer(t, "")
-	// Cert has the EKU and an Organization but no OU -> tenant claim missing -> 401.
+	// A service-principal certificate with the EKUs and an Organization but
+	// no OU -> tenant claim missing -> 401. The CA always stamps the tenant
+	// as the OU, so only a certificate it did not sign can lack one.
+	san, err := url.Parse("spiffe://acme/svc/agent01")
+	require.NoError(t, err)
 	cert := &x509.Certificate{
 		SerialNumber: big.NewInt(2),
 		Subject:      pkix.Name{CommonName: "agent01", Organization: []string{"acme"}},
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		URIs:         []*url.URL{san},
 	}
 	asFleetNodeCert(cert)
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, agentRegisterReq(t, `{"tenant_id":"acme"}`, cert))
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
+	assert.Contains(t, w.Body.String(), "tenant claim")
 }
 
 // fakeFleetRegistrar captures the publish request.
 type fakeFleetRegistrar struct {
+	fleetNodeCertRecords
 	called bool
 	req    *iam.FleetRegistrarRequest
 	err    error
@@ -126,6 +137,7 @@ func TestHandleAgentRegister_PublishesToRegistry(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, agentRegisterReq(t, body, cert))
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusCreated, w.Code, "body: %s", w.Body.String())
 	require.True(t, reg.called, "registrar must be invoked")
 	assert.Equal(t, "acme", reg.req.TenantID)

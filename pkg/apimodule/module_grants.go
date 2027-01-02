@@ -17,8 +17,8 @@ import (
 	"sort"
 	"sync"
 
-	qrdbv1 "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/reflect/protoregistry"
@@ -146,9 +146,7 @@ func registerRoleGrants() {
 		//
 		// Only the novel ones. RegisterPermissionScope OVERWRITES, so
 		// declaring the whole derived set self-scope would silently WIDEN
-		// every permission whose author already decided otherwise —
-		// credentials:* is ScopeCross because the credential store has no
-		// tenant namespacing at all (go-qrdb constants.go), and the
+		// every permission whose author already decided otherwise — the
 		// secrets:* / objstore:* broker families are ScopeTenantOnly so a
 		// platform operator cannot reach a tenant's material. Self-scope is
 		// the weakest of the three and the one the system-tenant rule lifts

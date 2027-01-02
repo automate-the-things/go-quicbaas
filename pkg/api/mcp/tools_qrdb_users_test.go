@@ -102,6 +102,12 @@ func (m *mcpMockUserServicer) EnableUser(context.Context, uint64) error {
 func (m *mcpMockUserServicer) DisableUser(context.Context, uint64) error {
 	return errors.New("not implemented")
 }
+func (m *mcpMockUserServicer) SuspendUser(context.Context, uint64) error {
+	return errors.New("not implemented")
+}
+func (m *mcpMockUserServicer) UnsuspendUser(context.Context, uint64) error {
+	return errors.New("not implemented")
+}
 
 var _ qrdbsdk.UserServicer = (*mcpMockUserServicer)(nil)
 
@@ -142,6 +148,15 @@ func (m *mcpMockUserAuthFactorServicer) Add(ctx context.Context, userID uint64, 
 	factor.ID = "factor-new"
 	factor.RegisteredAt = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	return nil
+}
+func (m *mcpMockUserAuthFactorServicer) AddConditional(context.Context, uint64, *qrdbsdk.AuthFactor, qrdbsdk.FactorAddCondition) (uint64, error) {
+	return 0, errors.New("not implemented")
+}
+func (m *mcpMockUserAuthFactorServicer) FactorSetVersion(context.Context, uint64) (uint64, error) {
+	return 0, errors.New("not implemented")
+}
+func (m *mcpMockUserAuthFactorServicer) Delete(context.Context, string, bool) error {
+	return errors.New("not implemented")
 }
 func (m *mcpMockUserAuthFactorServicer) List(ctx context.Context, userID uint64) ([]*qrdbsdk.AuthFactor, error) {
 	if m.listFn != nil {

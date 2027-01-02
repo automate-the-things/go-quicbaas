@@ -222,3 +222,42 @@ func trimServiceName(service string) string {
 func parseDurationLoose(s string) (time.Duration, error) {
 	return time.ParseDuration(s)
 }
+
+// nestedResultMap returns the object stored under key, or nil when absent.
+func nestedResultMap(m map[string]interface{}, key string) map[string]interface{} {
+	nested, ok := m[key].(map[string]interface{})
+	if !ok {
+		return nil
+	}
+	return nested
+}
+
+// resultMapSlice returns the array of objects stored under key, skipping any
+// element that is not a JSON object.
+func resultMapSlice(m map[string]interface{}, key string) []map[string]interface{} {
+	raw, ok := m[key].([]interface{})
+	if !ok {
+		return nil
+	}
+	out := make([]map[string]interface{}, 0, len(raw))
+	for _, entry := range raw {
+		if obj, ok := entry.(map[string]interface{}); ok {
+			out = append(out, obj)
+		}
+	}
+	return out
+}
+
+// resultDuration parses a Go duration string field, yielding zero when the
+// field is absent or malformed.
+func resultDuration(m map[string]interface{}, key string) time.Duration {
+	raw := getResultString(m, key)
+	if raw == "" {
+		return 0
+	}
+	d, err := parseDurationLoose(raw)
+	if err != nil {
+		return 0
+	}
+	return d
+}

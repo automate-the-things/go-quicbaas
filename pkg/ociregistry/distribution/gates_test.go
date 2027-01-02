@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -35,9 +36,13 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/ociregistry"
 )
 
+// gateTenant is the test workloads' tenant: the first subject OU of every
+// test leaf and the trust domain of a workload's SPIFFE ID.
+const gateTenant = "t1"
+
 const (
-	pusherID = "spiffe://example.org/tenant/t1/svc/pusher"
-	otherID  = "spiffe://example.org/tenant/t1/svc/other"
+	pusherID = "spiffe://" + gateTenant + "/svc/pusher"
+	otherID  = "spiffe://" + gateTenant + "/svc/other"
 )
 
 // gateAttestor accepts any quote that carries a nonce, unless fail is set.
@@ -141,7 +146,7 @@ func peerRequest(t *testing.T, method, target, uri string) *http.Request {
 func peerRequestURIs(t *testing.T, method, target string, uris ...string) *http.Request {
 	t.Helper()
 	req := httptest.NewRequest(method, target, nil)
-	leaf := &x509.Certificate{}
+	leaf := &x509.Certificate{Subject: pkix.Name{OrganizationalUnit: []string{gateTenant}}}
 	for _, uri := range uris {
 		u, err := url.Parse(uri)
 		require.NoError(t, err)
@@ -264,9 +269,9 @@ func TestVerifiedWorkloadIdentity_TenantServiceID(t *testing.T) {
 	}
 
 	id, ok = identity(peerRequestURIs(t, http.MethodGet, "/v2/",
-		"https://example.org/x", "spiffe://example.org/tenant/t1/svc/a"))
+		"https://example.org/x", "spiffe://"+gateTenant+"/svc/a"))
 	require.True(t, ok)
-	require.Equal(t, "spiffe://example.org/tenant/t1/svc/a", id)
+	require.Equal(t, "spiffe://"+gateTenant+"/svc/a", id)
 }
 
 // TestVerifiedWorkloadIdentity_RefusesNonServicePeers: a verified peer
@@ -275,10 +280,10 @@ func TestVerifiedWorkloadIdentity_TenantServiceID(t *testing.T) {
 func TestVerifiedWorkloadIdentity_RefusesNonServicePeers(t *testing.T) {
 	identity := workloadIdentity(t)
 	for name, uris := range map[string][]string{
-		"user kind":           {"spiffe://example.org/tenant/t1/user/alice"},
-		"other trust domain":  {"spiffe://other.org/tenant/t1/svc/pusher"},
-		"non-tenant path":     {"spiffe://example.org/ns/build/sa/pusher"},
-		"two tenants on leaf": {"spiffe://example.org/tenant/t1/svc/pusher", "spiffe://example.org/tenant/t2/svc/pusher"},
+		"user kind":           {"spiffe://" + gateTenant + "/user/alice"},
+		"other trust domain":  {"spiffe://other.org/svc/pusher"},
+		"non-workload path":   {"spiffe://" + gateTenant + "/ns/build/sa/pusher"},
+		"two tenants on leaf": {"spiffe://" + gateTenant + "/svc/pusher", "spiffe://t2/svc/pusher"},
 	} {
 		id, ok := identity(peerRequestURIs(t, http.MethodGet, "/v2/", uris...))
 		require.False(t, ok, name)

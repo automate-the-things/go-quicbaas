@@ -2559,13 +2559,6 @@ export interface BarrierStatusResponse {
 // into different bytes and is used as the credential, silently
 // (go-quicbaas#988).
 
-// BarrierInitRequest holds the secret used to initialize the barrier with
-// a single master key. Mirrors transport.BarrierInitializeRequest.
-export interface BarrierInitRequest {
-  /** Passphrase used to derive the master key. The REST client base64-encodes it. */
-  secret: Uint8Array;
-}
-
 // BarrierUnsealRequest holds the secret used to unseal the barrier.
 // Mirrors transport.BarrierUnsealRequest.
 export interface BarrierUnsealRequest {

@@ -240,7 +240,7 @@ func (s *Server) withStoredUserAttributes(ctx context.Context, identity *qrdbsdk
 	if identity == nil {
 		return nil, nil
 	}
-	uid := auth.SubjectFromIdentity(identity).UserID
+	uid := tokenUserID(identity)
 	if uid == 0 {
 		return identity, nil
 	}
@@ -269,6 +269,17 @@ func (s *Server) withStoredUserAttributes(ctx context.Context, identity *qrdbsdk
 	return &cp, nil
 }
 
+// tokenUserID returns the verified uid of the bearer token that authenticated
+// identity, or zero when none did. A certificate caller answers zero: go-qrdb
+// loaded its account, group roles included, while authenticating the request,
+// so there is no older grant to check against the stored record.
+func tokenUserID(identity *qrdbsdk.Identity) uint64 {
+	if !auth.IsTokenSubject(identity) {
+		return 0
+	}
+	return auth.SubjectFromIdentity(identity).UserID
+}
+
 // authorizeTokenAndStoredUser asks authz with the identity as presented and,
 // for a user identity, again with the stored user's current roles and
 // attributes; both must allow. A role revoked after the token was minted thus
@@ -278,7 +289,7 @@ func (s *Server) authorizeTokenAndStoredUser(ctx context.Context, authz qrdbsdk.
 	if err := authz.Authorize(ctx, identity, resource, action); err != nil {
 		return err
 	}
-	if identity == nil || auth.SubjectFromIdentity(identity).UserID == 0 {
+	if tokenUserID(identity) == 0 {
 		return nil
 	}
 	stored, err := s.withStoredUserAttributes(ctx, identity)

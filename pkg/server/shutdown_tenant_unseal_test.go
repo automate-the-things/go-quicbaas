@@ -117,11 +117,6 @@ func TestShutdown_RefusesANewTenantUnsealWhileJobsDrain(t *testing.T) {
 	require.ErrorIs(t, err, errTenantServiceUnavailable)
 	require.Equal(t, errclass.Unavailable, errclass.Classify(err))
 
-	progress, err := s.tenantUnsealRouter.TenantBarrierUnsealShare(ctx, "acme", "share")
-	require.ErrorIs(t, err, errTenantServiceUnavailable)
-	require.Equal(t, errclass.Unavailable, errclass.Classify(err))
-	require.Nil(t, progress)
-
 	err = bootFacade.TenantBarrierUnseal(tenantAdminCtx("acme"), "acme", []byte("key"))
 	require.True(t, hasErrorCode(err, pkgerrors.ErrUnavailable), "expected ErrUnavailable, got %v", err)
 	require.Equal(t, errclass.Unavailable, errclass.Classify(classTenantBarrierError(err)))

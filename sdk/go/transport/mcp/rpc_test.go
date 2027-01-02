@@ -14,8 +14,10 @@
 // rpc_test.go covers CallRPC against a real in-process Model Context Protocol
 // server (github.com/mark3labs/mcp-go/server, Streamable HTTP). The server is
 // session-based: every request other than "initialize" must carry the
-// Mcp-Session-Id the server issued, or it is answered 404. CallRPC performs
-// no implicit handshake, so its caller must send "initialize" first.
+// Mcp-Session-Id the server issued. A request with none is answered 400; one
+// whose session the server does not know is answered 404, which the client
+// reads as a terminated session. CallRPC performs no implicit handshake, so
+// its caller must send "initialize" first.
 
 package mcp
 
@@ -27,6 +29,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,16 +87,60 @@ func rpcInitializeParams(t *testing.T) json.RawMessage {
 	return params
 }
 
-// TestCallRPC_WithoutInitialize_SessionTerminated reproduces the defect: a
-// non-"initialize" request with no session is rejected with 404, surfaced as a
-// session-terminated error.
-func TestCallRPC_WithoutInitialize_SessionTerminated(t *testing.T) {
+// newRPCForgettingTransport is newRPCTestTransport whose server, once
+// forget is called, no longer recognizes the session the transport holds, as
+// a server that expired or lost it does.
+func newRPCForgettingTransport(t *testing.T) (*Transport, func()) {
+	t.Helper()
+	srv := mcpserver.NewMCPServer("TestServer", "1.0.0", mcpserver.WithToolCapabilities(false))
+	srv.AddTool(mcpgo.NewTool("qrdb_health"), func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+		return mcpgo.NewToolResultText("ok"), nil
+	})
+	handler := mcpserver.NewStreamableHTTPServer(srv)
+	var forgotten atomic.Bool
+	httpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if forgotten.Load() && r.Header.Get("Mcp-Session-Id") != "" {
+			r.Header.Set("Mcp-Session-Id", "mcp-session-forgotten")
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	t.Cleanup(httpSrv.Close)
+
+	tr, err := New(&transport.Config{Address: httpSrv.URL, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = tr.Close() })
+	return tr, func() { forgotten.Store(true) }
+}
+
+// TestCallRPC_WithoutInitialize_IsRefused pins that a request carrying no
+// session is refused before initialize, and is not read as a terminated
+// session: there is no session to recover.
+func TestCallRPC_WithoutInitialize_IsRefused(t *testing.T) {
 	tr := newRPCTestTransport(t)
 
 	_, err := tr.CallRPC(context.Background(), "tools/list", nil)
 	if err == nil {
 		t.Fatal("expected tools/list before initialize to fail")
 	}
+	if IsSessionTerminated(err) {
+		t.Fatalf("IsSessionTerminated(%v) = true for a request that carried no session", err)
+	}
+}
+
+// TestCallRPC_ForgottenSession_SessionTerminated pins the recovery signal: a
+// request on a session the server no longer recognizes is rejected with 404,
+// surfaced as a session-terminated error.
+func TestCallRPC_ForgottenSession_SessionTerminated(t *testing.T) {
+	tr, forget := newRPCForgettingTransport(t)
+	ctx := context.Background()
+	if _, err := tr.CallRPC(ctx, "initialize", rpcInitializeParams(t)); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	forget()
+
+	_, err := tr.CallRPC(ctx, "tools/list", nil)
 	if !IsSessionTerminated(err) {
 		t.Fatalf("IsSessionTerminated(%v) = false, want true", err)
 	}
@@ -224,13 +271,18 @@ func TestNotifyRPC_ForwardsParams(t *testing.T) {
 	}
 }
 
-// TestNotifyRPC_WithoutInitialize_SessionTerminated verifies a notification
-// with no live session surfaces the same session-terminated error CallRPC
-// does.
-func TestNotifyRPC_WithoutInitialize_SessionTerminated(t *testing.T) {
-	tr := newRPCTestTransport(t)
+// TestNotifyRPC_ForgottenSession_SessionTerminated verifies a notification
+// on a session the server no longer recognizes surfaces the same
+// session-terminated error CallRPC does.
+func TestNotifyRPC_ForgottenSession_SessionTerminated(t *testing.T) {
+	tr, forget := newRPCForgettingTransport(t)
+	ctx := context.Background()
+	if _, err := tr.CallRPC(ctx, "initialize", rpcInitializeParams(t)); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	forget()
 
-	err := tr.NotifyRPC(context.Background(), "notifications/initialized", nil)
+	err := tr.NotifyRPC(ctx, "notifications/initialized", nil)
 	if !IsSessionTerminated(err) {
 		t.Fatalf("IsSessionTerminated(%v) = false, want true", err)
 	}

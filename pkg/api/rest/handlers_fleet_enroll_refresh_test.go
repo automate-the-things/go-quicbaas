@@ -44,6 +44,7 @@ import (
 // refusingRegistrar answers every registration with a fixed error, standing in
 // for the fleet registry's decision about the caller's identity.
 type refusingRegistrar struct {
+	fleetNodeCertRecords
 	err error
 }
 
@@ -86,6 +87,7 @@ func TestHandleAgentRegister_PrincipalMismatchIsRefused(t *testing.T) {
 		},
 	}, "agent01")
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusConflict, w.Code, "body=%s", w.Body.String())
 
 	var resp map[string]string
@@ -101,6 +103,7 @@ func TestHandleAgentRegister_DisabledAgentIsRefused(t *testing.T) {
 		err: &orchestration.FleetNodeDisabledError{TenantID: "acme", NodeID: "agent-acme-agent02"},
 	}, "agent02")
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusForbidden, w.Code, "body=%s", w.Body.String())
 
 	var resp map[string]string
@@ -120,6 +123,7 @@ func TestHandleAgentRegister_OperationalRegistrarFailureIsRetryable(t *testing.T
 		},
 	}, "agent03")
 
+	// 3433 open question 7
 	// The registry record binds the node's certificate key; a refresh that
 	// did not commit must not answer 201, or the node caches an enrolment
 	// under a key no dispatch will accept. 503 is what the enroller retries.
@@ -132,6 +136,7 @@ func TestHandleAgentRegister_OperationalRegistrarFailureIsRetryable(t *testing.T
 // switchableRegistrar commits registrations until err is set, standing in for
 // a fleet registry that becomes unavailable between two enrolments.
 type switchableRegistrar struct {
+	fleetNodeCertRecords
 	mu  sync.Mutex
 	err error
 }

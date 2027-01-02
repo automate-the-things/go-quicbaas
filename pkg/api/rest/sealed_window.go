@@ -21,7 +21,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api/sealedwindow"
 )
@@ -36,7 +36,7 @@ import (
 // barrier seal immediately re-narrows the surface.
 //
 // The middleware itself is go-qrdb's canonical REST sealed-window middleware
-// (consumed via the SDK re-export qrdbsdk.SealedWindowMiddleware); quicbaas
+// (consumed via the SDK re-export qrdbsdkserver.SealedWindowMiddleware); quicbaas
 // supplies only the allowlist, derived from the single canonical table in
 // pkg/api/sealedwindow (sealedwindow.RESTAllowlist) so REST cannot drift from
 // the gRPC / QUIC / MCP gates.
@@ -57,10 +57,15 @@ import (
 // claim routes require authentication on an already-initialized sealed daemon.
 // The barrier / unseal surface is state-independent and is unaffected.
 //
+// A probe that is also a qrdbsdkserver.SealedWindowListenerProbe installs
+// go-qrdb's boot-time sealed-window listener gate
+// (qrdbsdkserver.SealedWindowListenerMiddleware) instead: the sealed listener
+// passes the one listener probe it shares with its sealed-window handler.
+//
 // Must be called before Start (it rebuilds the router, mirroring
 // SetAuthorizationService). A nil probe leaves the gate uninstalled.
 func (s *Server) SetSealedWindowGate(
-	probe qrdbsdk.SealedWindowProbe,
+	probe qrdbsdkserver.SealedWindowProbe,
 	operational sealedwindow.OperationalProbe,
 	allowlist []string,
 ) {

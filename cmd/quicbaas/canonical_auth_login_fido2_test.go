@@ -198,8 +198,10 @@ func TestProveCanonicalFIDO2_Success(t *testing.T) {
 	if gotOrigin != "https://quicbaas" {
 		t.Errorf("origin not threaded: got %q", gotOrigin)
 	}
-	if string(lookupKey) != credID {
-		t.Errorf("lookup key = %q, want credential id %q", lookupKey, credID)
+	// The lookup key is the raw credential id the factor is stored under,
+	// decoded from the assertion's base64url rawId ("Y3JlZC1pZA").
+	if string(lookupKey) != "cred-id" {
+		t.Errorf("lookup key = %q, want the raw credential id %q", lookupKey, "cred-id")
 	}
 	if string(signature) != string(assertionDoc) {
 		t.Errorf("signature must carry the assertion JSON; got %s", signature)
@@ -207,8 +209,11 @@ func TestProveCanonicalFIDO2_Success(t *testing.T) {
 	if meta[canonicalFIDO2SessionIDKey] != sessionID {
 		t.Errorf("meta[%q] = %q, want %q", canonicalFIDO2SessionIDKey, meta[canonicalFIDO2SessionIDKey], sessionID)
 	}
-	if meta[canonicalFIDO2CredentialIDKey] != credID {
-		t.Errorf("meta[%q] = %q, want %q", canonicalFIDO2CredentialIDKey, meta[canonicalFIDO2CredentialIDKey], credID)
+	// The verifier binds the factor by the credential it verified; a
+	// credential id in the metadata would be compared with the raw stored id
+	// and refused, so none is sent.
+	if got, ok := meta["credential_id"]; ok {
+		t.Errorf("meta carries credential_id %q, want none", got)
 	}
 }
 

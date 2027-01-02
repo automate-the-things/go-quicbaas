@@ -20,10 +20,22 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
+
+// inviteTenantContext binds tenantID as the tenant an invite verb acts in.
+// Every verb redeems an invite of that tenant for one of its users, and
+// go-qrdb refuses a caller outside the tenant reading or writing that user.
+// An empty tenantID leaves ctx as it is.
+func inviteTenantContext(ctx context.Context, tenantID string) context.Context {
+	if tenantID == "" {
+		return ctx
+	}
+	return qrdbsdk.ContextWithTenant(ctx, tenantID)
+}
 
 // InviteActivationService redeems the one-time invitation a pending user is
 // created with: it reads the invite's public metadata and activates the
@@ -168,6 +180,7 @@ func NewInviteActivationService(source InviteActivationSource) InviteActivationS
 
 // GetInvite implements InviteActivationService.
 func (s *inviteActivationService) GetInvite(ctx context.Context, tenantID, token string) (*InviteMetadata, error) {
+	ctx = inviteTenantContext(ctx, tenantID)
 	_, record, err := s.usableInvite(ctx, tenantID, token)
 	if err != nil {
 		return nil, err
@@ -191,6 +204,7 @@ func (s *inviteActivationService) GetInvite(ctx context.Context, tenantID, token
 
 // ActivateFIDO2Begin implements InviteActivationService.
 func (s *inviteActivationService) ActivateFIDO2Begin(ctx context.Context, tenantID, token string) (map[string]interface{}, error) {
+	ctx = inviteTenantContext(ctx, tenantID)
 	_, record, err := s.usableInvite(ctx, tenantID, token)
 	if err != nil {
 		return nil, err
@@ -212,6 +226,7 @@ func (s *inviteActivationService) ActivateFIDO2Begin(ctx context.Context, tenant
 
 // ActivateFIDO2Finish implements InviteActivationService.
 func (s *inviteActivationService) ActivateFIDO2Finish(ctx context.Context, tenantID, token string, credential map[string]interface{}) (*InviteActivation, error) {
+	ctx = inviteTenantContext(ctx, tenantID)
 	inviteStore, record, err := s.usableInvite(ctx, tenantID, token)
 	if err != nil {
 		return nil, err
@@ -282,6 +297,7 @@ func (s *inviteActivationService) ActivateFIDO2Finish(ctx context.Context, tenan
 
 // ActivatePIV implements InviteActivationService.
 func (s *inviteActivationService) ActivatePIV(ctx context.Context, tenantID, token string, certPEM []byte) (*InviteActivation, error) {
+	ctx = inviteTenantContext(ctx, tenantID)
 	if tenantID == "" {
 		return nil, ErrInviteActivationTenantRequired
 	}

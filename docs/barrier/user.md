@@ -30,22 +30,23 @@ be found again mean lost data.
 
 ## First run
 
+The init ceremony brings the barrier up; there is no `quicbaas barrier init`.
+For one passphrase, run this on the server host before the first start:
+
 ```bash
-quicbaas barrier status
-quicbaas barrier init --passphrase-stdin < /run/secrets/passphrase
+quicbaasd init --barrier-strategy passphrase
 ```
 
-A split between officers is chosen on the server host instead, before the first
-start. Here any three of five can unseal:
+To split custody between officers, run the ceremony while the server is in the
+sealed window. Here any two of the officers are enough:
 
 ```bash
 # The PINs come from QUICBAAS_SO_PIN and QUICBAAS_USER_PIN.
-quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3
+quicbaas init initialize --threshold 2 --so alice:alice.csr --so bob:bob.csr
 ```
 
-This records the split, and the server then starts sealed; see
-[the Shamir flow](../bootstrap/cli.md#shamir-the-ceremony-flow). The `barrier init-shamir`
-verb was removed (#1830).
+See [the Shamir flow](../bootstrap/cli.md#shamir-the-ceremony-flow). Check the
+result with `quicbaas barrier status`.
 
 ## Common tasks
 
@@ -53,11 +54,10 @@ verb was removed (#1830).
 
 ```bash
 quicbaas barrier unseal --passphrase-stdin < /run/secrets/passphrase
-quicbaas barrier unseal-shares --shares-file /run/secrets/shares
 ```
 
-Use the first for a passphrase barrier and the second for Shamir. The second
-needs the whole quorum in one call.
+This is for a passphrase barrier. The CLI has no verb that submits a share to the
+system barrier.
 
 A server unseals itself when its strategy is a hardware or cloud key, or `auto`
 on a host with a provisioned TPM. Anyone who controls that key can then unseal
@@ -72,34 +72,14 @@ quicbaas barrier seal --so-pin-stdin --assume-yes < /run/secrets/so-pin
 Sealing makes the data unreadable at once. You need the unseal credential to
 come back. The PIN is needed only when one is set on the server.
 
-### Rotate the key
-
-```bash
-quicbaas barrier rekey --threshold 3 --total 5 --so-pin-file /run/secrets/so-pin
-```
-
-The old shares stop working, and each officer claims a new one. Do this on a
-schedule and after any event that may have exposed a share.
-
 ### Prepare for a lost credential
 
 ```bash
-quicbaas barrier recovery generate --threshold 2 --total 3 --so-pin-file /run/secrets/so-pin
+quicbaas barrier recovery generate --threshold 2 --so-pin-file /run/secrets/so-pin
 ```
 
-Do this before you need it. To use the keys:
-
-```bash
-quicbaas barrier recovery recover --shares-file /run/secrets/recovery-keys
-```
-
-### Issue a root token
-
-```bash
-quicbaas barrier root-token --shares-file /run/secrets/shares
-```
-
-The token is shown once.
+Do this before you need it. One key is sealed to each enrolled recovery officer,
+and two of them are needed to recover.
 
 ### Encrypt a server that started without encryption
 
@@ -112,11 +92,7 @@ quicbaas barrier enable-encryption --strategy passphrase --passphrase-stdin < /r
 | Symptom | Likely cause |
 |---|---|
 | Every data request fails after a restart | The barrier is sealed. Run `status`, then unseal |
-| Unseal with the right passphrase fails | The strategy is Shamir. Check `status` and collect the shares |
-| Shares submitted, still sealed | Fewer shares than the threshold |
-| `init --transport mcp` is refused as already initialised | You gave PINs, and the barrier exists. Use `unseal` |
-| `init` reports a strategy mismatch | The server is configured with another strategy. The default `unix` transport does not check this; see [cli.md](cli.md) |
-| `init` succeeds but the old passphrase still applies | The barrier existed; `init` changed nothing |
+| Unseal with the right passphrase fails | The strategy is Shamir. Check `status` |
 | `seal` is refused | The server needs the Security Officer PIN |
 | `quicbaas barrier` has no tenant option for a verb | Use `quicbaas iam tenant barrier` |
 

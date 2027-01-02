@@ -78,7 +78,7 @@ func TestQRDBDataTenantGuard_TenantDEKMethods(t *testing.T) {
 	}
 }
 
-// TestQRDBDataTenantGuard_VectorMethods pins that the 20 vector RPCs the Unix
+// TestQRDBDataTenantGuard_VectorMethods pins that the 21 vector RPCs the Unix
 // socket serves through the scoped registry are refused before dispatch
 // without a bound tenant (go-qrdb would act on the system tenant's
 // namespaces), and pass with a tenant or an explicit system binding. The set
@@ -90,7 +90,7 @@ func TestQRDBDataTenantGuard_VectorMethods(t *testing.T) {
 			want[method] = true
 		}
 	}
-	require.Len(t, want, 20)
+	require.Len(t, want, 21)
 	assert.Equal(t, want, qrdbVectorDataMethods)
 
 	call := func(ctx context.Context, method string) (bool, error) {
@@ -179,7 +179,7 @@ func TestQRDBDataTenantGuard_NonDataMethodPassesThrough(t *testing.T) {
 func TestStreamQRDBDataTenantGuard_DeniesUnbound(t *testing.T) {
 	ran := false
 	err := StreamQRDBDataTenantInterceptor()(nil, &fakeServerStream{ctx: context.Background()},
-		&grpc.StreamServerInfo{FullMethod: "/qrdb.v1.QRDBService/BatchImport", IsClientStream: true},
+		&grpc.StreamServerInfo{FullMethod: "/qrdb.v1.QRDBService/Scan", IsServerStream: true},
 		func(interface{}, grpc.ServerStream) error { ran = true; return nil })
 	require.Error(t, err)
 	assert.Equal(t, codes.PermissionDenied, status.Code(err))

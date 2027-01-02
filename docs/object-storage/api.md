@@ -10,7 +10,7 @@
 | REST | Yes | Yes |
 | gRPC | `quicbaas.objectstorage.v1.ObjectStorageService` | `quicbaas.objectstorage.v1.ObjectStorageAdmin` |
 | QUIC | The REST routes over HTTP/3, on the REST port. See [multiprotocol-api](../multiprotocol-api/architecture.md#quic-sdk-client-only) | as REST |
-| MCP | `quicbaas_object_*` tools | `quicbaas_object_admin_*` tools |
+| MCP | `quicbaas_object_*` tools | `quicbaas_objectstorage_v1_ObjectStorageAdmin_*` tools |
 | Unix socket | The same gRPC services | The same gRPC services |
 | Embedded | `sdk/go/client/objectstorage` on the embedded transport | `sdk/go/client/objectstorageadmin` |
 
@@ -151,20 +151,20 @@ shape is planned: see [SPEC](../SPEC.md).
 
 ## Backend Administration
 
-MCP names have the prefix `quicbaas_object_admin_`. The gRPC and MCP permission
-is `objstore:admin`, and `objstore:read_stats` for statistics.
+MCP tools are derived from the gRPC methods; their names have the prefix
+`quicbaas_objectstorage_v1_ObjectStorageAdmin_`. The gRPC and MCP permission is `objstore:admin`, and `objstore:read_stats` for statistics.
 
 | Capability | REST | REST permission | gRPC method | MCP |
 |---|---|---|---|---|
-| Create backend | `POST /admin/object-backends` | `roles:assign` | `CreateBackend` | `create_backend` |
-| Update backend | `PUT /admin/object-backends/{name}` | `roles:assign` | `UpdateBackend` | `update_backend` |
-| Delete backend | `DELETE /admin/object-backends/{name}` | `roles:unassign` | `DeleteBackend` | `delete_backend` |
-| Enable, disable | `PUT /admin/object-backends/{name}/status` | `roles:assign` | `SetBackendStatus` | `set_backend_status` |
-| Statistics | `GET /admin/storage/stats` | `roles:read` | `GetStorageStats` | `get_storage_stats` |
-| Start garbage collection | `POST /admin/storage/gc` | `roles:assign` | `RunGarbageCollection` | `run_gc` |
-| Its progress | `GET /admin/storage/gc/progress` | `roles:read` | `GetGarbageCollectionProgress` | `get_gc_progress` |
-| Repair an object | `POST /admin/objects/repair` | `roles:assign` | `RepairObject` | `repair_object` |
-| Compact | `POST /admin/object-backends/{name}/compact` | `roles:assign` | `CompactBackend` | `compact_backend` |
+| Create backend | `POST /admin/object-backends` | `roles:assign` | `CreateBackend` | `CreateBackend` |
+| Update backend | `PUT /admin/object-backends/{name}` | `roles:assign` | `UpdateBackend` | `UpdateBackend` |
+| Delete backend | `DELETE /admin/object-backends/{name}` | `roles:unassign` | `DeleteBackend` | `DeleteBackend` |
+| Enable, disable | `PUT /admin/object-backends/{name}/status` | `roles:assign` | `SetBackendStatus` | `SetBackendStatus` |
+| Statistics | `GET /admin/storage/stats` | `roles:read` | `GetStorageStats` | `GetStorageStats` |
+| Start garbage collection | `POST /admin/storage/gc` | `roles:assign` | `RunGarbageCollection` | `RunGarbageCollection` |
+| Its progress | `GET /admin/storage/gc/progress` | `roles:read` | `GetGarbageCollectionProgress` | `GetGarbageCollectionProgress` |
+| Repair an object | `POST /admin/objects/repair` | `roles:assign` | `RepairObject` | `RepairObject` |
+| Compact | `POST /admin/object-backends/{name}/compact` | `roles:assign` | `CompactBackend` | `CompactBackend` |
 
 | Request | Fields |
 |---|---|

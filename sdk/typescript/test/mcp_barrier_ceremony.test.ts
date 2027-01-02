@@ -71,14 +71,6 @@ describe('McpBarrierClient tools', () => {
       want: { sealed: true, strategy: 'shamir', hardware_backed: false, initialized_at: '2026-10-17T00:00:00Z' },
     },
     {
-      name: 'initialize',
-      call: (c) => c.barrier.initialize({ secret: utf8('pass phrase') }),
-      tool: 'qrdb_barrier_initialize',
-      args: { secret: 'pass phrase' },
-      reply: { status: 'initialized' },
-      want: undefined,
-    },
-    {
       name: 'unseal',
       call: (c) => c.barrier.unseal({ secret: utf8('pass phrase') }),
       tool: 'qrdb_barrier_unseal',

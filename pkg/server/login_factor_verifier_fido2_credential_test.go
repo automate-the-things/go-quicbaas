@@ -16,6 +16,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -26,17 +27,16 @@ import (
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
-// A fido2 factor stores the base64url text of the credential ID. One whose
-// Credential does not decode is refused at the seam, before any per-tenant
-// verifier is resolved, so the go-xkms verifier never sees it.
-func TestTenantWebAuthnVerifier_VerifyTenantRefusesUndecodableCredential(t *testing.T) {
+// A fido2 factor stores the raw credential ID. One with an empty Credential is
+// refused at the seam, before any per-tenant verifier is resolved, so the
+// go-xkms verifier never sees it.
+func TestTenantWebAuthnVerifier_VerifyTenantRefusesEmptyCredential(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		credential []byte
 	}{
-		{name: "not base64url", credential: []byte("not base64url!")},
-		{name: "padded std alphabet", credential: []byte("+/8=")},
-		{name: "empty", credential: nil},
+		{name: "nil", credential: nil},
+		{name: "empty", credential: []byte{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			v := newTenantWebAuthnVerifier()
@@ -51,59 +51,53 @@ func TestTenantWebAuthnVerifier_VerifyTenantRefusesUndecodableCredential(t *test
 			if !errors.As(err, &refused) {
 				t.Fatalf("error = %T (%v), want *FIDO2CredentialEncodingError", err, err)
 			}
-			if string(factor.Credential) != string(tc.credential) {
-				t.Errorf("the caller's factor was changed: Credential = %q", factor.Credential)
-			}
 		})
 	}
 }
 
-// A decodable Credential passes the seam; the caller's factor keeps its
-// base64url text (the verifier gets a copy).
+// A raw credential ID passes the seam, whatever its bytes; the caller's
+// factor keeps it unchanged.
 func TestTenantWebAuthnVerifier_VerifyTenantKeepsCallerFactor(t *testing.T) {
 	v := newTenantWebAuthnVerifier()
 	v.setFactory(buildLiveWebAuthnFactory(t))
 
-	text := base64.RawURLEncoding.EncodeToString([]byte{1, 2, 3, 4})
-	factor := &qrdbauth.AuthFactor{Type: qrdbauth.AuthFactorFIDO2, Credential: []byte(text)}
+	raw := []byte{0xff, 0x00, '+', '/', '='}
+	factor := &qrdbauth.AuthFactor{Type: qrdbauth.AuthFactorFIDO2, Credential: append([]byte(nil), raw...)}
 	err := v.VerifyTenant(context.Background(), "tenant-a", factor, qrdbtransport.VerifyChallenge{})
 	var refused *FIDO2CredentialEncodingError
 	if errors.As(err, &refused) {
-		t.Fatalf("a base64url Credential must pass the seam: %v", err)
+		t.Fatalf("a raw credential ID must pass the seam: %v", err)
 	}
-	if string(factor.Credential) != text {
-		t.Errorf("the caller's factor Credential = %q, want it unchanged %q", factor.Credential, text)
+	if !bytes.Equal(factor.Credential, raw) {
+		t.Errorf("the caller's factor Credential = %x, want it unchanged %x", factor.Credential, raw)
 	}
 }
 
-// TestTenantWebAuthnVerifier_VerifyTenantMatchesClientCredentialID pins the
-// credential form the xkms verifier receives: the CLI sends the credential ID
-// as base64url text in the challenge's credential_id metadata, and the pinned
-// verifier compares it with the factor's Credential as given. A stored
-// base64url Credential must therefore reach the verifier as that same text, so
-// the ceremony proceeds past the credential match (it then fails on the empty
+// TestTenantWebAuthnVerifier_VerifyTenantMatchesRawCredentialID pins the
+// credential form the xkms verifier receives: the factor's Credential is the
+// raw credential ID, and the client sends no credential_id metadata (the
+// verifier binds the factor by the credential go-webauthn verified), so the
+// ceremony proceeds past the credential match (it then fails on the empty
 // assertion, which is not a credential mismatch).
-func TestTenantWebAuthnVerifier_VerifyTenantMatchesClientCredentialID(t *testing.T) {
+func TestTenantWebAuthnVerifier_VerifyTenantMatchesRawCredentialID(t *testing.T) {
 	v := newTenantWebAuthnVerifier()
 	v.setFactory(buildLiveWebAuthnFactory(t))
 
-	text := base64.RawURLEncoding.EncodeToString([]byte{9, 8, 7, 6, 5, 4})
-	factor := &qrdbauth.AuthFactor{Type: qrdbauth.AuthFactorFIDO2, Credential: []byte(text)}
-	challenge := qrdbtransport.VerifyChallenge{
-		MethodMetadata: map[string]string{"credential_id": text},
-	}
-	err := v.VerifyTenant(context.Background(), "tenant-a", factor, challenge)
+	factor := &qrdbauth.AuthFactor{Type: qrdbauth.AuthFactorFIDO2, Credential: []byte{9, 8, 7, 6, 5, 4}}
+	err := v.VerifyTenant(context.Background(), "tenant-a", factor, qrdbtransport.VerifyChallenge{})
 	if err == nil {
 		t.Fatal("an empty assertion must not verify")
 	}
 	var mismatch *xkmssdk.CredentialMismatchError
 	if errors.As(err, &mismatch) {
-		t.Fatalf("the client's credential_id %q did not match the stored credential: %v", text, err)
+		t.Fatalf("the stored raw credential ID did not match: %v", err)
 	}
 
 	// The control: a credential_id the factor does not hold is a mismatch,
 	// so the check above is reached by this ceremony.
-	challenge.MethodMetadata["credential_id"] = base64.RawURLEncoding.EncodeToString([]byte{1})
+	challenge := qrdbtransport.VerifyChallenge{
+		MethodMetadata: map[string]string{"credential_id": base64.RawURLEncoding.EncodeToString([]byte{1})},
+	}
 	err = v.VerifyTenant(context.Background(), "tenant-a", factor, challenge)
 	if !errors.As(err, &mismatch) {
 		t.Fatalf("a foreign credential_id: error = %T (%v), want *CredentialMismatchError", err, err)

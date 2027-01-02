@@ -113,11 +113,11 @@ func provisionSwtpm(t *testing.T, host string, port int) {
 		t.Fatalf("swtpm provision: NewStorageFactory: %v", err)
 	}
 
-	ekAuth, err := xkmssdk.NewLiteralSecretValue([]byte(xkmssdk.TPM_DEFAULT_PASSWORD))
+	ekAuth, err := xkmssdk.NewLiteralSecretValue(t.Context(), []byte(xkmssdk.TPM_DEFAULT_PASSWORD))
 	if err != nil {
 		t.Fatalf("swtpm provision: seal EK hierarchy auth: %v", err)
 	}
-	srkAuth, err := xkmssdk.NewLiteralSecretValue([]byte(xkmssdk.TPM_DEFAULT_PASSWORD))
+	srkAuth, err := xkmssdk.NewLiteralSecretValue(t.Context(), []byte(xkmssdk.TPM_DEFAULT_PASSWORD))
 	if err != nil {
 		t.Fatalf("swtpm provision: seal SRK hierarchy auth: %v", err)
 	}
@@ -151,7 +151,7 @@ func provisionSwtpm(t *testing.T, host string, port int) {
 	}
 	params := &xkmssdk.TPMParams{
 		Config:    cfg,
-		BlobStore: sf.BlobStore(),
+		CertStore: xkmssdk.NewTPMBlobCertStore(nil, sf.KeyBackend()),
 		Backend:   sf.KeyBackend(),
 	}
 

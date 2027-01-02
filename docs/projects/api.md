@@ -10,24 +10,24 @@
 
 One permission per operation, identical on every transport. REST takes it from
 `pkg/api/rest/routes_permissions_generated.go`, gRPC from the
-`(qrdb.v1.permission)` option in `api/proto/project.proto`, MCP from
-`pkg/api/mcp/authz_qrdb.go`.
+`(qrdb.v1.permission)` option in `api/proto/project.proto`, and MCP serves the
+tools derived from those methods under the same option.
 
 | Operation | Permission | REST and QUIC | gRPC and Unix (`ProjectService`) | MCP tool | Embedded SDK (`quicbaas.Project`) |
 | --- | --- | --- | --- | --- | --- |
-| Create | `project:create` | `POST /api/v1/projects/` | `CreateProject` | `project_create` | `Create` |
-| Get | `project:read` | `GET /api/v1/projects/{id}` | `GetProject` | `project_get` | `Get` |
-| Get by name | `project:read` | `GET /api/v1/projects/by-name/{name}` | `GetProjectByName` | `project_get_by_name` | `GetByName` |
-| List | `project:list` | `GET /api/v1/projects/` | `ListProjects` | `project_list` | `List` |
-| Update (incl. park, resume) | `project:update` | `PUT /api/v1/projects/{id}` | `UpdateProject` | `project_update` | `Update` |
-| Delete | `project:delete` | `DELETE /api/v1/projects/{id}` | `DeleteProject` | `project_delete` | `Delete` |
-| Grant role | `project:grant` | `PUT /api/v1/projects/{id}/permissions/{node_id}` | `GrantFleetNodeRole` | `project_grant_fleet_node` | `GrantFleetNodeRole` |
-| Revoke role | `project:revoke` | `DELETE /api/v1/projects/{id}/permissions/{node_id}` | `RevokeFleetNodeRole` | `project_revoke_fleet_node` | `RevokeFleetNodeRole` |
+| Create | `project:create` | `POST /api/v1/projects/` | `CreateProject` | `quicbaas_project_v1_ProjectService_CreateProject` | `Create` |
+| Get | `project:read` | `GET /api/v1/projects/{id}` | `GetProject` | `quicbaas_project_v1_ProjectService_GetProject` | `Get` |
+| Get by name | `project:read` | `GET /api/v1/projects/by-name/{name}` | `GetProjectByName` | `quicbaas_project_v1_ProjectService_GetProjectByName` | `GetByName` |
+| List | `project:list` | `GET /api/v1/projects/` | `ListProjects` | `quicbaas_project_v1_ProjectService_ListProjects` | `List` |
+| Update (incl. park, resume) | `project:update` | `PUT /api/v1/projects/{id}` | `UpdateProject` | `quicbaas_project_v1_ProjectService_UpdateProject` | `Update` |
+| Delete | `project:delete` | `DELETE /api/v1/projects/{id}` | `DeleteProject` | `quicbaas_project_v1_ProjectService_DeleteProject` | `Delete` |
+| Grant role | `project:grant` | `PUT /api/v1/projects/{id}/permissions/{node_id}` | `GrantFleetNodeRole` | `quicbaas_project_v1_ProjectService_GrantFleetNodeRole` | `GrantFleetNodeRole` |
+| Revoke role | `project:revoke` | `DELETE /api/v1/projects/{id}/permissions/{node_id}` | `RevokeFleetNodeRole` | `quicbaas_project_v1_ProjectService_RevokeFleetNodeRole` | `RevokeFleetNodeRole` |
 
 Transports: REST is `pkg/api/rest/handlers_project.go` (routes in
 `routes.go`); QUIC serves the same REST surface over HTTP/3; gRPC is
 `pkg/api/grpc/server_project.go`; Unix is the gRPC wire over a domain socket;
-MCP is `pkg/api/mcp/project_tools.go` and `fleet_admin_tools.go`; the
+MCP is the tools the node derives from `ProjectService`; the
 embedded transport registers all eight SDK methods in-process. The SDK client
 is `sdk/go/client/project` (`quicbaas.Project`). Its `Create` has no
 `agent_roles`; set them with `Update` or `GrantFleetNodeRole`.
@@ -42,8 +42,8 @@ Base URL in examples: `https://quicbaas.example.com:8443`. Every route except
 Every git, workspace, quota, storage and permission field is a top-level key —
 `git_repo_url`, `workspace_path`, `gpu_minutes`, `agent_roles` — on reads and
 writes alike. There is no nested `git`, `workspace`, `quotas` or `permissions`
-member. `ProjectRESTResponse` is the read shape on every transport, except
-`writer`, which not every transport carries (see below the table).
+member. `ProjectRESTResponse` is the read shape on every transport; the Go SDK
+and the CLI do not show `writer` yet (see below the table).
 
 | Group | Keys |
 | --- | --- |
@@ -63,8 +63,8 @@ member. `ProjectRESTResponse` is the read shape on every transport, except
 code path that wrote the project: `seed`, `api`, `descriptor` or `controller`.
 A create over the API records `api`. `owner` names the controller's own record.
 A `writer` in a request is ignored, and the key is absent for a project without
-a record. REST and the MCP tools return it; the gRPC message, and so the unix
-socket, the Go SDK and the CLI, does not carry it yet.
+a record. REST, the gRPC message (over the unix socket too) and the MCP tools
+carry it; the Go SDK and the CLI do not show it yet.
 
 ### Create
 
@@ -170,7 +170,7 @@ with `{project_id, node_id, timestamp}`; it stores `denied`.
 `api/proto/project.proto`, service `ProjectService`: `CreateProject`,
 `GetProject`, `GetProjectByName`, `UpdateProject`, `DeleteProject`,
 `ListProjects`, `GrantFleetNodeRole`, `RevokeFleetNodeRole`. Fields mirror the
-flat REST keys, except `writer`, which the message does not carry yet.
+flat REST keys, `writer` included.
 `tenant_id` is required on every request; `project_id`, `name`, `node_id` and
 `role` where the operation needs them (`InvalidArgument` otherwise). The
 authorization map is
@@ -178,20 +178,11 @@ authorization map is
 
 ## MCP
 
-| Tool | Required arguments | Notes |
-| --- | --- | --- |
-| `project_create` | `tenant_id`, `name` | the flat create keys |
-| `project_get` | `tenant_id`, `project_id` | |
-| `project_get_by_name` | `tenant_id`, `name` | |
-| `project_list` | `tenant_id` | `limit` (default 25, max 100), `offset`, `sort`, `q` (matches id and name); newest first |
-| `project_update` | `tenant_id`, `project_id` | the flat update keys, including `parked`, the `clear_*` flags and the retirement keys; a non-empty `description` together with `clear_description` is refused |
-| `project_delete` | `tenant_id`, `project_id` | |
-| `project_grant_fleet_node` | `tenant_id`, `project_id`, `node_id`, `role` | `role` ∈ `lead`, `worker`, `observer`, `denied` |
-| `project_revoke_fleet_node` | `tenant_id`, `project_id`, `node_id` | sets `denied` |
-
-The input schema of `project_update` advertises every key of the REST update
-body. An empty `description` leaves the stored one; `clear_description`
-removes it.
+MCP serves one tool per `ProjectService` method, derived from the method
+(`quicbaas_project_v1_ProjectService_<Method>`): its arguments are the gRPC
+request message in protobuf JSON form, its result the response message, and
+it is authorized by the method's declared permission, as on gRPC. The SDK's
+MCP transport calls these tools for every Project verb.
 
 ## Errors
 

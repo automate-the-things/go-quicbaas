@@ -170,15 +170,17 @@ func (f *passkeyFixture) restLogin(t *testing.T, tenantID, email string) (*servi
 	}
 	require.NoError(t, json.Unmarshal(data, &begin), string(data))
 
-	credentialID := base64.RawURLEncoding.EncodeToString(f.key.cred.ID)
+	// The fido2 factor is enrolled and indexed by the raw credential ID, so
+	// that is the lookup key, as the CLI sends it; the verifier binds the
+	// factor by the credential it verified, so no credential ID travels in
+	// the metadata.
 	status, data = f.n.postJSON(t, finishPath, map[string]any{
 		"session_id": begin.SessionID,
 		"type":       string(qrdbtransport.FactorTypeFIDO2),
-		"lookup_key": []byte(credentialID),
+		"lookup_key": append([]byte(nil), f.key.cred.ID...),
 		"signature":  []byte(f.key.assert(begin.ChallengeMetadata["options"])),
 		"method_metadata": map[string]string{
-			"session_id":    begin.ChallengeMetadata["session_id"],
-			"credential_id": credentialID,
+			"session_id": begin.ChallengeMetadata["session_id"],
 		},
 	}, nil)
 	if status != http.StatusOK {
@@ -206,6 +208,9 @@ func (f *passkeyFixture) deleteUsers(ctx context.Context, target, subject, tenan
 // passkey asserts, and qrdb verifies it and mints the session bearer.
 func (f *passkeyFixture) login(ctx context.Context, tenantID, email string) (*service.FinishLoginResult, error) {
 	login := service.NewLoginService(f.node.Client().Login())
+	// The login runs inside the tenant it signs in to: go-qrdb refuses a
+	// caller outside the tenant reading its user.
+	ctx = qrdbsdk.ContextWithTenant(ctx, tenantID)
 	begin, err := login.BeginLogin(ctx, &qrdbtransport.BeginLoginRequest{
 		Type:     qrdbtransport.FactorTypeFIDO2,
 		Hint:     email,
@@ -214,15 +219,16 @@ func (f *passkeyFixture) login(ctx context.Context, tenantID, email string) (*se
 	if err != nil {
 		return nil, err
 	}
-	credentialID := base64.RawURLEncoding.EncodeToString(f.key.cred.ID)
+	// The factor is stored by the raw credential ID, and the verifier binds it
+	// by the credential go-webauthn verified, so no credential_id travels in
+	// the metadata.
 	return login.FinishLogin(ctx, &qrdbtransport.FinishLoginRequest{
 		SessionID: begin.SessionID,
 		Type:      qrdbtransport.FactorTypeFIDO2,
-		LookupKey: []byte(credentialID),
+		LookupKey: append([]byte(nil), f.key.cred.ID...),
 		Signature: []byte(f.key.assert(begin.ChallengeMetadata["options"])),
 		MethodMetadata: map[string]string{
-			"session_id":    begin.ChallengeMetadata["session_id"],
-			"credential_id": credentialID,
+			"session_id": begin.ChallengeMetadata["session_id"],
 		},
 	})
 }

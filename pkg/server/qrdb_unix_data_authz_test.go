@@ -21,9 +21,9 @@ import (
 	"sync"
 	"testing"
 
-	qrdbv1 "github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	"github.com/jeremyhahn/go-qrdb/pkg/tenant"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbv1 "github.com/jeremyhahn/go-qrdb/sdk/go/proto/qrdb/v1"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/require"
 	ggrpc "google.golang.org/grpc"
@@ -89,11 +89,11 @@ func (a *qrdbScopedAuthorizer) take() []string {
 var qrdbUnixDataMethods = []string{
 	"Put", "PutIfAbsent", "CompareAndSwap", "Get", "Delete", "CompareAndDelete", "List", "Scan",
 	"PutWithLease", "GetRevision", "GetAtRevision", "Range", "Compact", "CurrentRevision", "RestoreToRevision",
-	"Transaction", "Batch", "BatchImport",
+	"Transaction", "Batch",
 	"IndexCreate", "IndexDrop", "IndexQuery", "IndexScan", "IndexList",
 	"CreateCollection", "GetCollectionInfo", "ListCollections", "DropCollection",
 	"InsertDocument", "GetDocument", "UpdateDocument", "DeleteDocument", "ListDocuments",
-	"VectorCreateNamespace", "VectorDeleteNamespace", "VectorListNamespaces", "VectorGetNamespaceInfo",
+	"VectorCreateNamespace", "VectorUpdateNamespace", "VectorDeleteNamespace", "VectorListNamespaces", "VectorGetNamespaceInfo",
 	"VectorUpsert", "VectorGet", "VectorDelete", "VectorBatchUpsert", "VectorBatchDelete", "VectorList",
 	"VectorUpdateMetadata", "VectorSearchSimilar", "VectorSearchByMetadata", "VectorHybridSearch", "VectorSearchByID",
 	"VectorRebuildIndex", "VectorGetRebuildProgress", "VectorGetIndexStats",
@@ -186,16 +186,15 @@ var qrdbEmptyRequestResults = map[string]qrdbHandlerResult{
 	"GetRevision":                 {codes.OK, ""},
 	"GetAtRevision":               {codes.NotFound, "revision not found"},
 	"Range":                       {codes.InvalidArgument, "start is required"},
-	"Compact":                     {codes.OK, ""},
+	"Compact":                     {codes.InvalidArgument, "compaction revision 0 is invalid"},
 	"CurrentRevision":             {codes.OK, ""},
 	"RestoreToRevision":           {codes.InvalidArgument, "target revision must be greater than zero"},
 	"Transaction":                 {codes.OK, ""},
 	"Batch":                       {codes.OK, ""},
-	"BatchImport":                 {codes.InvalidArgument, "import keyField is required"},
 	"IndexCreate":                 {codes.OK, ""},
 	"IndexDrop":                   {codes.OK, ""},
-	"IndexQuery":                  {codes.Internal, "index not found"},
-	"IndexScan":                   {codes.Internal, "index not found"},
+	"IndexQuery":                  {codes.NotFound, "index not found"},
+	"IndexScan":                   {codes.NotFound, "index not found"},
 	"IndexList":                   {codes.OK, ""},
 	"CreateCollection":            {codes.InvalidArgument, "database name must not be empty"},
 	"GetCollectionInfo":           {codes.InvalidArgument, "database name must not be empty"},
@@ -207,6 +206,7 @@ var qrdbEmptyRequestResults = map[string]qrdbHandlerResult{
 	"DeleteDocument":              {codes.InvalidArgument, "database name must not be empty"},
 	"ListDocuments":               {codes.InvalidArgument, "database name must not be empty"},
 	"VectorCreateNamespace":       {codes.InvalidArgument, "dimension must be greater than 0"},
+	"VectorUpdateNamespace":       {codes.NotFound, "namespace not found"},
 	"VectorDeleteNamespace":       {codes.NotFound, "namespace not found"},
 	"VectorListNamespaces":        {codes.OK, ""},
 	"VectorGetNamespaceInfo":      {codes.NotFound, "namespace not found"},
@@ -335,6 +335,17 @@ func TestServer_QRDBServiceOnUnixSocket_GuardsEveryDataRPC(t *testing.T) {
 	dataResources := []string{"kv", "mvcc", "transaction", "batch", "index", "collections", "vector"}
 	unsupported := []string{
 		"SQLQuery", // the gate maps no SQL RPC, so it default-denies it
+		// go-qrdb's bulk import session; this project offers no route for it,
+		// so the gate maps none and default-denies each.
+		"ImportBegin",
+		"ImportAppend",
+		"ImportCommit",
+		"ImportAbort",
+		// go-qrdb's per-database compaction setting; no route here either.
+		"DatabaseUpdateCompaction",
+		// go-qrdb's atomic prefix move; this project offers no route for
+		// it, so the gate maps none and default-denies it.
+		"MovePrefix",
 	}
 	var expected []string
 	authz.take()

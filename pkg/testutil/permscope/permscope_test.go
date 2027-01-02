@@ -37,9 +37,8 @@ func TestResolver_Scope_ReadsTheProcessGlobalDeclaration(t *testing.T) {
 		permission qrdbsdk.Permission
 		want       qrdbsdk.PermissionScope
 	}{
-		// The credential store has no tenant namespacing, so qrdb confines
-		// the whole family to the system tenant.
-		{"credentials:store", qrdbsdk.PermissionScopeCross},
+		// Listing every tenant is confined to a system-tenant identity.
+		{"tenants:list:cross", qrdbsdk.PermissionScopeCross},
 		// A tenant's stored objects are denied to the platform operator.
 		{"objstore:put", qrdbsdk.PermissionScopeTenantOnly},
 		// An ordinary self-scoped built-in, for contrast.

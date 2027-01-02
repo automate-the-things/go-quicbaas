@@ -9,6 +9,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 )
 
 // CredentialClient serves the qrdb named-credential verbs over the SDK's own
@@ -25,8 +26,8 @@ import (
 // withSecretHop, so the transport refuses any redirect hop and any non-https
 // hop before the value is sent or returned: CredentialSubmit,
 // CredentialRotate and CredentialStore (which send one), and
-// CredentialRetrieveVersion and CredentialRetrieve (whose responses carry
-// one).
+// CredentialRetrieveVersionBuffer and CredentialRetrieveBuffer (whose
+// responses carry one).
 type CredentialClient struct {
 	t *Transport
 }
@@ -39,6 +40,18 @@ func (t *Transport) Credentials() *CredentialClient {
 }
 
 const credentialComponent = "rest.CredentialClient"
+
+// CredentialMigrationConflicts has no QuicBaaS route; it refuses and sends
+// nothing.
+func (c *CredentialClient) CredentialMigrationConflicts(context.Context) (*qrdbtransport.CredentialMigrationConflictsResponse, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "CredentialMigrationConflicts"}
+}
+
+// CredentialResolveMigrationConflict has no QuicBaaS route; it refuses and
+// sends nothing.
+func (c *CredentialClient) CredentialResolveMigrationConflict(context.Context, *qrdbtransport.CredentialResolveMigrationConflictRequest) error {
+	return &qrdbtransport.NotImplementedError{Method: "CredentialResolveMigrationConflict"}
+}
 
 // doJSONResult sends a credential request and decodes the response into
 // result, refusing an empty body.
@@ -113,10 +126,11 @@ func (c *CredentialClient) CredentialRotate(ctx context.Context, req *qrdbtransp
 	return &resp, nil
 }
 
-// CredentialRetrieveVersion returns the credential value for a specific
-// version (0 is the current one). Maps to
-// GET /v1/credentials/{name}/versions/{version}.
-func (c *CredentialClient) CredentialRetrieveVersion(ctx context.Context, req *qrdbtransport.CredentialRetrieveVersionRequest) (*qrdbtransport.CredentialRetrieveVersionResponse, error) {
+// CredentialRetrieveVersionBuffer returns the credential value for a
+// specific version (0 is the current one) in protected memory. Maps to
+// GET /v1/credentials/{name}/versions/{version}. The caller owns the buffer
+// and must Destroy it.
+func (c *CredentialClient) CredentialRetrieveVersionBuffer(ctx context.Context, req *qrdbtransport.CredentialRetrieveVersionRequest) (*secure.Buffer, error) {
 	if req == nil {
 		return nil, refuseNilCredentialRequest("CredentialRetrieveVersion")
 	}
@@ -125,8 +139,34 @@ func (c *CredentialClient) CredentialRetrieveVersion(ctx context.Context, req *q
 	}
 	ctx = withSecretHop(ctx, "CredentialRetrieveVersion")
 	path := credentialPath(req.Name) + "/versions/" + strconv.FormatUint(req.Version, 10)
-	var resp qrdbtransport.CredentialRetrieveVersionResponse
+	var resp credentialValueWire
 	if err := c.doJSONResult(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		resp.Value.Buffer.Destroy()
+		return nil, err
+	}
+	return resp.Value.Buffer, nil
+}
+
+// CredentialSetRotationPolicy sets a credential's scheduled rotation policy.
+// Maps to PUT /v1/credentials/{name}/rotation-policy.
+func (c *CredentialClient) CredentialSetRotationPolicy(ctx context.Context, req *qrdbtransport.CredentialSetRotationPolicyRequest) error {
+	if req == nil {
+		return refuseNilCredentialRequest("CredentialSetRotationPolicy")
+	}
+	if req.Name == "" {
+		return refuseEmptyCredentialName("CredentialSetRotationPolicy")
+	}
+	return c.t.doJSONRequest(ctx, http.MethodPut, credentialPath(req.Name)+"/rotation-policy", req, nil)
+}
+
+// CredentialRotationPolicy reads a credential's scheduled rotation policy.
+// Maps to GET /v1/credentials/{name}/rotation-policy.
+func (c *CredentialClient) CredentialRotationPolicy(ctx context.Context, name string) (*qrdbtransport.CredentialRotationPolicyResponse, error) {
+	if name == "" {
+		return nil, refuseEmptyCredentialName("CredentialRotationPolicy")
+	}
+	var resp qrdbtransport.CredentialRotationPolicyResponse
+	if err := c.doJSONResult(ctx, http.MethodGet, credentialPath(name)+"/rotation-policy", nil, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
@@ -164,11 +204,12 @@ func (c *CredentialClient) CredentialGCExpired(ctx context.Context, req *qrdbtra
 	return &resp, nil
 }
 
-// credentialValueWire is the response of GET /v1/credentials/{name}/value:
-// the value is a []byte field, so encoding/json decodes it from base64 and
-// binary content round-trips.
+// credentialValueWire is the response of GET /v1/credentials/{name}/value
+// and of a version retrieval: the value is base64 on the wire and decodes
+// straight into protected memory, so binary content round-trips and no
+// plaintext copy outlives the decode.
 type credentialValueWire struct {
-	Value []byte `json:"value"`
+	Value qrdbtransport.WireValue `json:"value"`
 }
 
 // CredentialStore persists a credential value. Maps to
@@ -182,13 +223,15 @@ func (c *CredentialClient) CredentialStore(ctx context.Context, name string, val
 	return c.t.doJSONRequest(ctx, http.MethodPost, "/v1/credentials/store", body, nil)
 }
 
-// CredentialRetrieve returns the credential value. Maps to
-// GET /v1/credentials/{name}/value, answering {"value"}.
-func (c *CredentialClient) CredentialRetrieve(ctx context.Context, name string) ([]byte, error) {
+// CredentialRetrieveBuffer returns the credential value in protected memory.
+// Maps to GET /v1/credentials/{name}/value, answering {"value"}. The caller
+// owns the buffer and must Destroy it.
+func (c *CredentialClient) CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
 	ctx = withSecretHop(ctx, "CredentialRetrieve")
 	var resp credentialValueWire
 	if err := c.doJSONResult(ctx, http.MethodGet, credentialPath(name)+"/value", nil, &resp); err != nil {
+		resp.Value.Buffer.Destroy()
 		return nil, err
 	}
-	return resp.Value, nil
+	return resp.Value.Buffer, nil
 }

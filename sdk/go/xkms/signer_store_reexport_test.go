@@ -18,14 +18,16 @@ import (
 	"reflect"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmssignstore "github.com/jeremyhahn/go-xkms/pkg/signing/store"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms"
 )
 
-// Compile-time proof: NewSignerStore builds a SignerStorer on the
-// StorageBackend quicbaas already re-exports.
-var _ func(*slog.Logger, xkms.StorageBackend) xkms.SignerStorer = xkms.NewSignerStore
+// Compile-time proof: NewSignerStore builds a go-xkms signer store through a
+// go-qrdb DAO factory.
+var _ func(*slog.Logger, *qrdbsdk.DAOFactory) (*xkmssignstore.SignerStore, error) = xkms.NewSignerStore
 
 // Compile-time proof: the alias is the go-xkms interface itself.
 var _ xkmssignstore.SignerStorer = xkms.SignerStorer(nil)
@@ -37,7 +39,14 @@ func TestSignerStore_IsTheGoXKMSStore(t *testing.T) {
 		t.Fatalf("xkms.NewSignerStore is not go-xkms store.NewSignerStore")
 	}
 
-	s := xkms.NewSignerStore(nil, xkms.NewStorageMemory())
+	daos, err := xkmssdk.NewBackendDAOFactory(xkms.NewStorageMemory())
+	if err != nil {
+		t.Fatalf("NewBackendDAOFactory: %v", err)
+	}
+	s, err := xkms.NewSignerStore(nil, daos)
+	if err != nil {
+		t.Fatalf("NewSignerStore: %v", err)
+	}
 	if s == nil {
 		t.Fatal("NewSignerStore returned nil")
 	}

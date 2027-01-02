@@ -5,8 +5,6 @@ import xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 type Store = xkmssdk.SSHKnownHostsStore
 
-var NewBackendStore = xkmssdk.NewSSHKnownHostsBackendStore
-
 // Pin is a single pinned host-key envelope.
 type Pin = xkmssdk.SSHKnownHostsPin
 

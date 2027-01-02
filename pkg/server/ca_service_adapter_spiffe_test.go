@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	qrdbspiffe "github.com/jeremyhahn/go-qrdb/pkg/auth/spiffe"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 )
 
@@ -64,12 +65,16 @@ func TestCAServiceAdapter_SignCSR_StampsTenantSPIFFE(t *testing.T) {
 	// End-to-end: the issued leaf carries the SPIFFE URI SAN, and
 	// TenantFromCert resolves the tenant exactly as login does.
 	leaf := parseLeaf(t, resp.CertificatePEM)
-	id, terr := qrdbspiffe.TenantFromCert(leaf, "example.com")
+	tenantID, terr := qrdbsdk.TenantFromCert(leaf, "example.com")
 	if terr != nil {
 		t.Fatalf("TenantFromCert: %v", terr)
 	}
-	if id.TenantID != "acme-corp" {
-		t.Fatalf("derived tenant = %q, want acme-corp", id.TenantID)
+	if tenantID != "acme-corp" {
+		t.Fatalf("derived tenant = %q, want acme-corp", tenantID)
+	}
+	id, werr := qrdbspiffe.WorkloadFromCert(leaf)
+	if werr != nil {
+		t.Fatalf("WorkloadFromCert: %v", werr)
 	}
 	if id.Kind != qrdbspiffe.KindUser {
 		t.Fatalf("derived kind = %q, want user", id.Kind)
@@ -96,9 +101,12 @@ func TestCAServiceAdapter_SignCSR_ServerProfileIsSvc(t *testing.T) {
 	}
 
 	leaf := parseLeaf(t, resp.CertificatePEM)
-	id, terr := qrdbspiffe.TenantFromCert(leaf, "example.com")
-	if terr != nil {
+	if _, terr := qrdbsdk.TenantFromCert(leaf, "example.com"); terr != nil {
 		t.Fatalf("TenantFromCert: %v", terr)
+	}
+	id, werr := qrdbspiffe.WorkloadFromCert(leaf)
+	if werr != nil {
+		t.Fatalf("WorkloadFromCert: %v", werr)
 	}
 	if id.Kind != qrdbspiffe.KindService {
 		t.Fatalf("derived kind = %q, want svc", id.Kind)

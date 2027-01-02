@@ -23,7 +23,7 @@ import (
 	"testing"
 	"time"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -339,7 +339,7 @@ func TestReportSessionsLostToRestart_ARefusedReportHoldsUpNoOther(t *testing.T) 
 func TestDaemon_StartsBesideAnUnreadableSessionRecord(t *testing.T) {
 	t.Parallel()
 	failing := &failingGetStorage{err: errors.New("record file cannot be read")}
-	store, _, stg := openHookedSessionStore(t, func(inner qrdbsdk.Storage) qrdbsdk.Storage {
+	store, _, stg := openHookedSessionStore(t, func(inner qrdbstorage.Storage) qrdbstorage.Storage {
 		failing.Storage = inner
 		return failing
 	})

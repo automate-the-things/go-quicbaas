@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	xkmsacme "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 
@@ -144,7 +145,7 @@ func (st caStore) configured(ctx context.Context) (caStoreLookup, error) {
 // keyBackend returns the key attributes of an identity and the backend its
 // key is kept in.
 func (st caStore) keyBackend(id *xkmssdk.TrustedCAIdentity) (*xkmssdk.KeyAttributes, xkmssdk.ServiceBackend, error) {
-	attrs, err := id.ToKeyAttributes()
+	attrs, err := id.ToKeyAttributes(context.Background())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -361,6 +362,23 @@ func unescapeStoreID(id string) string {
 		return id
 	}
 	return name
+}
+
+// certStoreIDs lists the names cs holds a certificate under, escaped as the
+// ids strayCerts reads back with unescapeStoreID. A certificate that cannot be
+// read fails the list: start-up cannot tell whether it is a CA.
+func certStoreIDs(cs xkmssdk.CertStore) func(context.Context) ([]string, error) {
+	return func(context.Context) ([]string, error) {
+		certs, err := cs.ListCertificates()
+		if err != nil {
+			return nil, err
+		}
+		ids := make([]string, 0, len(certs))
+		for _, cert := range certs {
+			ids = append(ids, url.PathEscape(certstore.CertificateKey(cert)))
+		}
+		return ids, nil
+	}
 }
 
 // isCertNotFound reports whether a certificate lookup failed only because

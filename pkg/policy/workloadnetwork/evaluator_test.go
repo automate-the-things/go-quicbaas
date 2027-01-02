@@ -177,6 +177,25 @@ func TestIdentityMatchesTheIssuedServiceIdentity(t *testing.T) {
 	}
 }
 
+// TestIssuedIdentityOfAnotherTenantIsDenied: the service plane issues the
+// tenant as the trust domain, so a rule of tenant acme never matches the
+// service of the same name that another tenant runs, whatever tenant the
+// unit's record names.
+func TestIssuedIdentityOfAnotherTenantIsDenied(t *testing.T) {
+	foreign := grants.SPIFFEID("td.example", &serviceplane.Manifest{Tenant: "globex", Name: "db", Namespace: "data"})
+	api := Unit{Tenant: "acme", Labels: map[string]string{"app": "api"}}
+	for _, id := range []string{"spiffe://td.example/svc/db.data", "spiffe://td.example/tenant/acme/svc/db.data"} {
+		spec := `{"selector":{"matchLabels":{"app":"api"}},"egress":[{"peers":[{"identity":"` + id + `"}],"ports":[{"port":5432}]}]}`
+		for _, recorded := range []string{"", "acme", "globex"} {
+			d, err := (Evaluator{}).EvaluateFor(context.Background(), "acme", json.RawMessage(spec),
+				Flow{Direction: Egress, Unit: api, Peer: Unit{Identity: foreign, Tenant: recorded}, Port: 5432})
+			if err != nil || d.Allow {
+				t.Errorf("rule %s against %s recorded as %q = %+v, %v; want deny", id, foreign, recorded, d, err)
+			}
+		}
+	}
+}
+
 // TestValidateRefusesPresentButWideningFields pins that a default applies
 // only to an absent field: a null or empty ports list, a null matchLabels or
 // any other null, and an explicit endPort of zero are refused.

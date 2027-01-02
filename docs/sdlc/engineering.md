@@ -1135,7 +1135,7 @@ comment, a title or a webhook.
 |---|---|---|---|
 | REST, QUIC | `GET …/pulls/{n}/reviewer` | `PUT …/pulls/{n}/reviewer` `{"profile":"qwen"}` | `DELETE …/pulls/{n}/reviewer` |
 | gRPC, Unix | `GetReviewerSelection` | `SetReviewerOverride` | `ClearReviewerOverride` |
-| MCP | `sdlc_reviewer` | `sdlc_reviewer_set` | `sdlc_reviewer_clear` |
+| MCP | `quicbaas_sdlc_v1_SDLCService_GetReviewerSelection` | `quicbaas_sdlc_v1_SDLCService_SetReviewerOverride` | `quicbaas_sdlc_v1_SDLCService_ClearReviewerOverride` |
 | Go SDK, embedded | `SDLC().Reviewer` | `SDLC().SetReviewer` | `SDLC().ClearReviewer` |
 | TypeScript SDK | `sdlc.reviewer` | `sdlc.setReviewer` | `sdlc.clearReviewer` |
 | CLI | `quicbaas sdlc reviewer <project> <pr>` | `… reviewer set <project> <pr> <profile>` | `… reviewer clear <project> <pr>` |

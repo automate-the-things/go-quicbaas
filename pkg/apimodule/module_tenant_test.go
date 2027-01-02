@@ -48,8 +48,8 @@ import (
 const fixtureTrustDomain = "quicbaas.integration"
 
 // fixtureAdminSPIFFE is the tenant SAN the fixture's admin client certificate
-// carries: tenant "system", user admin@integration.test.
-const fixtureAdminSPIFFE = "spiffe://" + fixtureTrustDomain + "/tenant/system/user/admin@integration.test"
+// carries: tenant "system", user admin.
+const fixtureAdminSPIFFE = "spiffe://system/user/admin"
 
 // testCA signs the server and client certificates of one mTLS test.
 type testCA struct {
@@ -100,10 +100,17 @@ func (ca *testCA) issue(t *testing.T, tmpl *x509.Certificate) tls.Certificate {
 // certificate, naming spiffeURI as its tenant SAN.
 func (ca *testCA) clientCert(t *testing.T, spiffeURI string) tls.Certificate {
 	t.Helper()
+	return ca.clientCertInTenant(t, spiffeURI, "system")
+}
+
+// clientCertInTenant is clientCert with tenant as the subject OU, which must
+// name the tenant the SAN names (go-qrdb's certificate-to-tenant rule).
+func (ca *testCA) clientCertInTenant(t *testing.T, spiffeURI, tenant string) tls.Certificate {
+	t.Helper()
 	uri, err := url.Parse(spiffeURI)
 	require.NoError(t, err)
 	return ca.issue(t, &x509.Certificate{
-		Subject:        pkix.Name{CommonName: "admin@integration.test"},
+		Subject:        pkix.Name{CommonName: "admin", OrganizationalUnit: []string{tenant}},
 		EmailAddresses: []string{"admin@integration.test"},
 		URIs:           []*url.URL{uri},
 		ExtKeyUsage:    []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
@@ -202,7 +209,7 @@ func TestModule_UnifiedGRPC_CertlessCallIsRefused(t *testing.T) {
 func TestModule_UnifiedGRPC_ForeignTrustDomainCertIsRefused(t *testing.T) {
 	m, systemJob, _ := schedulerModule(t)
 	ca := newTestCA(t)
-	foreign := ca.clientCert(t, "spiffe://other.example/tenant/system/user/admin@integration.test")
+	foreign := ca.clientCert(t, "spiffe://other.example/user/admin")
 	client := pb.NewSchedulerServiceClient(startMTLSModule(t, m, ca, &foreign))
 
 	_, err := client.GetJob(context.Background(), &pb.GetJobRequest{JobId: systemJob})
@@ -259,7 +266,7 @@ func dynamicSecretsTenantModule(t *testing.T) (*Module, func() []string) {
 }
 
 func TestModule_UnifiedGRPC_DynamicSecretsGenerateSeesCallerTenant(t *testing.T) {
-	const tenantSPIFFE = "spiffe://quicbaas.integration/tenant/tenant-a/user/admin"
+	const tenantSPIFFE = "spiffe://tenant-a/user/admin"
 	cases := []struct {
 		name  string
 		extra []grpc.UnaryServerInterceptor
@@ -271,7 +278,7 @@ func TestModule_UnifiedGRPC_DynamicSecretsGenerateSeesCallerTenant(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			m, seen := dynamicSecretsTenantModule(t)
 			ca := newTestCA(t)
-			cert := ca.clientCert(t, tenantSPIFFE)
+			cert := ca.clientCertInTenant(t, tenantSPIFFE, "tenant-a")
 			client := pb.NewDynamicSecretsServiceClient(startMTLSModule(t, m, ca, &cert, tc.extra...))
 
 			resp, err := client.GenerateCredential(context.Background(), &pb.GenerateCredentialRequest{RoleName: "app-token"})

@@ -18,6 +18,8 @@ package rest
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
@@ -60,8 +62,9 @@ import (
 // bug this file exists to catch.
 var wirePassphrase = []byte{'c', 'o', 'r', 'r', 'e', 'c', 't', 0x00, 0xff, 0xfe, ' ', 'h', 'o', 'r', 's', 'e'}
 
-// newQRDBRESTClient starts an httptest server over the supplied router and
-// returns a connected go-qrdb REST transport pointed at it.
+// newQRDBRESTClient starts an httptest TLS server over the supplied router and
+// returns a connected go-qrdb REST transport pointed at it. The server is TLS
+// because the transport sends a barrier secret only to an https address.
 //
 // Connect's reachability probe (GET /health) is allowed to fail exactly as it
 // is in production: sdk/go/qrdb.go's buildQRDBClient swallows the health-check
@@ -71,10 +74,15 @@ var wirePassphrase = []byte{'c', 'o', 'r', 'r', 'e', 'c', 't', 0x00, 0xff, 0xfe,
 func newQRDBRESTClient(t *testing.T, s *Server) *qrdbrest.Transport {
 	t.Helper()
 
-	srv := httptest.NewServer(s.router)
+	srv := httptest.NewTLSServer(s.router)
 	t.Cleanup(srv.Close)
 
-	tr, err := qrdbrest.New(qrdbtransport.WithAddress(srv.URL))
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	tr, err := qrdbrest.New(
+		qrdbtransport.WithAddress(srv.URL),
+		qrdbtransport.WithTLSConfig(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}),
+	)
 	if err != nil {
 		t.Fatalf("qrdbrest.New: %v", err)
 	}
@@ -111,143 +119,6 @@ func TestBarrierWire_UnsealCarriesExactSecretBytes(t *testing.T) {
 	}
 	if !bytes.Equal(got, wirePassphrase) {
 		t.Fatalf("secret reached the service as %q, want %q", got, wirePassphrase)
-	}
-}
-
-// TestBarrierWire_InitializeCarriesExactSecretBytes asserts the same property
-// for `barrier init`, whose secret field changed in the same go-qrdb release.
-func TestBarrierWire_InitializeCarriesExactSecretBytes(t *testing.T) {
-	var got []byte
-	svc := &fakeBarrierService{
-		initializeFn: func(_ context.Context, secret []byte) error {
-			got = append([]byte(nil), secret...)
-			return nil
-		},
-	}
-	client := newQRDBRESTClient(t, barrierServer(t, svc))
-
-	if err := client.BarrierInitialize(context.Background(), &qrdbtransport.BarrierInitializeRequest{
-		Secret:          append([]byte(nil), wirePassphrase...),
-		BarrierStrategy: "passphrase",
-	}); err != nil {
-		t.Fatalf("BarrierInitialize over the qrdb REST transport: %v", err)
-	}
-	if !bytes.Equal(got, wirePassphrase) {
-		t.Fatalf("secret reached the service as %q, want %q", got, wirePassphrase)
-	}
-}
-
-// TestBarrierWire_ShareVerbsCarryShareStrings covers the share-bearing verbs,
-// whose fields go-qrdb deliberately kept as `string` (a Shamir share is
-// already a printable encoding). They are asserted here so a future
-// over-correction that retypes them to []byte — and so base64-wraps an
-// already-encoded share — is caught by the same file.
-func TestBarrierWire_ShareVerbsCarryShareStrings(t *testing.T) {
-	const share = "1-8f3a2b"
-	var (
-		gotShare  string
-		gotShares []string
-	)
-	svc := &fakeBarrierService{
-		unsealWithShareFn: func(_ context.Context, s string) (*qrdbtransport.BarrierUnsealShareResponse, error) {
-			gotShare = s
-			return &qrdbtransport.BarrierUnsealShareResponse{Required: 2, Submitted: 1}, nil
-		},
-		unsealWithSharesFn: func(_ context.Context, shares []string) error {
-			gotShares = shares
-			return nil
-		},
-	}
-	client := newQRDBRESTClient(t, barrierServer(t, svc))
-	ctx := context.Background()
-
-	progress, err := client.BarrierUnsealWithShare(ctx, &qrdbtransport.BarrierUnsealShareRequest{Share: share})
-	if err != nil {
-		t.Fatalf("BarrierUnsealWithShare: %v", err)
-	}
-	if gotShare != share {
-		t.Fatalf("share reached the service as %q, want %q", gotShare, share)
-	}
-	if progress.Required != 2 || progress.Submitted != 1 {
-		t.Fatalf("progress decoded as %d/%d, want 1/2", progress.Submitted, progress.Required)
-	}
-
-	if err := client.BarrierUnsealWithShares(ctx, &qrdbtransport.BarrierUnsealSharesRequest{
-		Shares: []string{share, "2-11c4de"},
-	}); err != nil {
-		t.Fatalf("BarrierUnsealWithShares: %v", err)
-	}
-	if len(gotShares) != 2 || gotShares[0] != share {
-		t.Fatalf("shares reached the service as %q", gotShares)
-	}
-}
-
-// TestBarrierWire_QuorumVerbsCarryCounts covers rekey, recovery-key generation
-// and recovery, root-token minting and recovery status — the barrier verbs
-// that carry no credential. They share this file because they share the wire
-// contract: each request shape is an alias of the go-qrdb transport type, so a
-// field renamed upstream fails to compile rather than silently decoding zero.
-func TestBarrierWire_QuorumVerbsCarryCounts(t *testing.T) {
-	var (
-		gotRekeyThr, gotRekeyTotal int
-		gotGenThr, gotGenTotal     int
-		gotKeys, gotTokenShares    []string
-	)
-	svc := &fakeBarrierService{
-		rekeyFn: func(_ context.Context, threshold, total int) (*qrdbtransport.BarrierRekeyResponse, error) {
-			gotRekeyThr, gotRekeyTotal = threshold, total
-			return &qrdbtransport.BarrierRekeyResponse{Threshold: threshold, TotalShares: total, ShareCount: total}, nil
-		},
-		genRecoveryFn: func(_ context.Context, threshold, total int) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
-			gotGenThr, gotGenTotal = threshold, total
-			return &qrdbtransport.BarrierRecoveryKeysResponse{Threshold: threshold, Total: total, ShareCount: total}, nil
-		},
-		recoverWithKeysFn: func(_ context.Context, keys []string) error { gotKeys = keys; return nil },
-		genRootTokenFn: func(_ context.Context, shares []string) (*qrdbtransport.BarrierRootTokenResponse, error) {
-			gotTokenShares = shares
-			return &qrdbtransport.BarrierRootTokenResponse{Token: "root-tok"}, nil
-		},
-	}
-	client := newQRDBRESTClient(t, barrierServer(t, svc))
-	ctx := context.Background()
-
-	rekey, err := client.BarrierRekey(ctx, &qrdbtransport.BarrierRekeyRequest{Threshold: 3, Total: 5})
-	if err != nil {
-		t.Fatalf("BarrierRekey: %v", err)
-	}
-	if gotRekeyThr != 3 || gotRekeyTotal != 5 || rekey.Threshold != 3 || rekey.TotalShares != 5 {
-		t.Fatalf("rekey quorum: service saw %d-of-%d, client decoded %d-of-%d",
-			gotRekeyThr, gotRekeyTotal, rekey.Threshold, rekey.TotalShares)
-	}
-
-	keys, err := client.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
-		Threshold: 2, Total: 4,
-	})
-	if err != nil {
-		t.Fatalf("BarrierGenerateRecoveryKeys: %v", err)
-	}
-	if gotGenThr != 2 || gotGenTotal != 4 || keys.Threshold != 2 || keys.Total != 4 {
-		t.Fatalf("recovery quorum: service saw %d-of-%d, client decoded %d-of-%d",
-			gotGenThr, gotGenTotal, keys.Threshold, keys.Total)
-	}
-
-	if err := client.BarrierRecoverWithKeys(ctx, &qrdbtransport.BarrierRecoverWithKeysRequest{
-		Keys: []string{"k1", "k2"},
-	}); err != nil {
-		t.Fatalf("BarrierRecoverWithKeys: %v", err)
-	}
-	if len(gotKeys) != 2 {
-		t.Fatalf("recovery keys reached the service as %q", gotKeys)
-	}
-
-	tok, err := client.BarrierGenerateRootToken(ctx, &qrdbtransport.BarrierGenerateRootTokenRequest{
-		Shares: []string{"s1", "s2"},
-	})
-	if err != nil {
-		t.Fatalf("BarrierGenerateRootToken: %v", err)
-	}
-	if len(gotTokenShares) != 2 || tok.Token != "root-tok" {
-		t.Fatalf("root token: service saw shares %q, client decoded token %q", gotTokenShares, tok.Token)
 	}
 }
 
@@ -433,13 +304,13 @@ func TestTenantBarrierWire_UnsealCarriesExactKeyBytes(t *testing.T) {
 
 // TestTenantBarrierWire_UnsealWipesKeyOnAPartialDecode is the error-handling
 // half, and the reason the cleanup is registered before the decode here too:
-// `key` decodes, `share` then fails to, the request is refused, and the tenant
-// root key would otherwise be left on the heap.
+// `key` decodes, `tenant_id` then fails to, the request is refused, and the
+// tenant root key would otherwise be left on the heap.
 func TestTenantBarrierWire_UnsealWipesKeyOnAPartialDecode(t *testing.T) {
 	var body tenantBarrierUnsealBody
 	cleanup := wipeCredential(&body.Key)
 
-	if err := json.Unmarshal([]byte(`{"key":"aHVudGVyMg==","share":42}`), &body); err == nil {
+	if err := json.Unmarshal([]byte(`{"key":"aHVudGVyMg==","tenant_id":42}`), &body); err == nil {
 		t.Fatal("precondition: this body must fail to decode")
 	}
 	if !bytes.Equal(body.Key, []byte("hunter2")) {
@@ -478,7 +349,6 @@ func TestBarrierRequestShapesMatchQRDBTransport(t *testing.T) {
 		field string
 		json  string
 	}{
-		{"barrier initialize", barrierInitializeRequest{}, "Secret", "secret"},
 		{"barrier unseal", barrierUnsealRequest{}, "Secret", "secret"},
 		{"barrier enable encryption", barrierEnableEncryptionRequest{}, "Passphrase", "passphrase,omitempty"},
 		{"tenant barrier init", tenantBarrierInitBody{}, "Passphrase", "passphrase,omitempty"},
@@ -503,38 +373,6 @@ func TestBarrierRequestShapesMatchQRDBTransport(t *testing.T) {
 	}
 }
 
-// TestBarrierRequestShapesAreQRDBAliases asserts the shapes go-qrdb already
-// names are the SAME type, not a copy. Aliasing is what makes a field renamed
-// or retyped upstream a compile error here instead of a silent mis-decode, so
-// it is a property worth a test of its own: someone reinstating a local mirror
-// to add one field would otherwise reopen go-quicbaas#988 undetected.
-func TestBarrierRequestShapesAreQRDBAliases(t *testing.T) {
-	cases := []struct {
-		name       string
-		local, sdk any
-	}{
-		{"initialize", barrierInitializeRequest{}, qrdbtransport.BarrierInitializeRequest{}},
-		{"unseal", barrierUnsealRequest{}, qrdbtransport.BarrierUnsealRequest{}},
-		{"unseal share", barrierShamirUnsealShareRequest{}, qrdbtransport.BarrierUnsealShareRequest{}},
-		{"unseal shares", barrierShamirUnsealSharesRequest{}, qrdbtransport.BarrierUnsealSharesRequest{}},
-		{"rekey", barrierRekeyRequest{}, qrdbtransport.BarrierRekeyRequest{}},
-		{"recovery generate", barrierRecoveryGenerateRequest{}, qrdbtransport.BarrierGenerateRecoveryKeysRequest{}},
-		{"recovery recover", barrierRecoveryRecoverRequest{}, qrdbtransport.BarrierRecoverWithKeysRequest{}},
-		{"root token", barrierRootTokenRequest{}, qrdbtransport.BarrierGenerateRootTokenRequest{}},
-		{"tenant init", tenantBarrierInitBody{}, qrdbtransport.TenantBarrierInitRequest{}},
-		{"tenant unseal", tenantBarrierUnsealBody{}, qrdbtransport.TenantBarrierUnsealRequest{}},
-		{"tenant unseal share", tenantBarrierUnsealShareBody{}, qrdbtransport.TenantBarrierUnsealShareRequest{}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			local, sdk := reflect.TypeOf(tc.local), reflect.TypeOf(tc.sdk)
-			if local != sdk {
-				t.Fatalf("%s is a local copy of %s, not an alias of it", local, sdk)
-			}
-		})
-	}
-}
-
 // =============================================================================
 // Credential hygiene on the paths that never reach the service
 // =============================================================================
@@ -548,10 +386,10 @@ func TestBarrierRequestShapesAreQRDBAliases(t *testing.T) {
 // The request is refused, the service is never called, and without this
 // cleanup the plaintext stays on the heap.
 func TestWipeCredential_ZeroesWhatTheDecodeProduced(t *testing.T) {
-	var req barrierInitializeRequest
+	var req barrierUnsealRequest
 	cleanup := wipeCredential(&req.Secret)
 
-	if err := json.Unmarshal([]byte(`{"secret":"aHVudGVyMg==","so_pin":7}`), &req); err == nil {
+	if err := json.Unmarshal([]byte(`{"secret":"aHVudGVyMg==","secret":7}`), &req); err == nil {
 		t.Fatal("precondition: this body must fail to decode")
 	}
 	if !bytes.Equal(req.Secret, []byte("hunter2")) {
@@ -653,15 +491,20 @@ func TestBarrierWire_RejectedRequestsNeverReachTheService(t *testing.T) {
 	cases := []struct {
 		name, path, body string
 	}{
-		{"malformed body", "/v1/barrier/initialize", `{"secret":"aHVudGVyMg==","so_pin":7}`},
+		{"malformed body", "/v1/barrier/unseal", `{"secret":"aHVudGVyMg==","secret":7}`},
+		{"zero threshold", "/v1/barrier/recovery/generate", `{"threshold":0,"total":3,"so_pin":"so-1"}`},
+		{"negative threshold", "/v1/barrier/recovery/generate", `{"threshold":-1,"total":3,"so_pin":"so-1"}`},
 		{"malformed base64 secret", "/v1/barrier/unseal", `{"secret":"s3cr3t"}`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			called := false
 			svc := &fakeBarrierService{
-				initializeFn: func(context.Context, []byte) error { called = true; return nil },
-				unsealFn:     func(context.Context, []byte) error { called = true; return nil },
+				genRecoveryFn: func(context.Context, int) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
+					called = true
+					return &qrdbtransport.BarrierRecoveryKeysResponse{}, nil
+				},
+				unsealFn: func(context.Context, []byte) error { called = true; return nil },
 			}
 			w := doBarrierReq(t, barrierServer(t, svc), http.MethodPost, tc.path, tc.body)
 			if w.Code != http.StatusBadRequest {
@@ -705,5 +548,47 @@ func TestBarrierWire_RawCredentialThatIsValidBase64DecodesToOtherBytes(t *testin
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("service saw %q, want the decoding %q", got, want)
+	}
+}
+
+func TestBarrierWire_QuorumVerbsCarryCounts(t *testing.T) {
+	var gotGenThr int
+	svc := &fakeBarrierService{
+		genRecoveryFn: func(_ context.Context, threshold int) (*qrdbtransport.BarrierRecoveryKeysResponse, error) {
+			gotGenThr = threshold
+			return &qrdbtransport.BarrierRecoveryKeysResponse{Threshold: threshold}, nil
+		},
+	}
+	client := newQRDBRESTClient(t, barrierServer(t, svc))
+	ctx := context.Background()
+
+	keys, err := client.BarrierGenerateRecoveryKeys(ctx, &qrdbtransport.BarrierGenerateRecoveryKeysRequest{
+		Threshold: 2,
+	})
+	if err != nil {
+		t.Fatalf("BarrierGenerateRecoveryKeys: %v", err)
+	}
+	if gotGenThr != 2 || keys.Threshold != 2 {
+		t.Fatalf("recovery quorum: service saw threshold %d, client decoded %d", gotGenThr, keys.Threshold)
+	}
+}
+
+func TestBarrierRequestShapesAreQRDBAliases(t *testing.T) {
+	cases := []struct {
+		name       string
+		local, sdk any
+	}{
+		{"unseal", barrierUnsealRequest{}, qrdbtransport.BarrierUnsealRequest{}},
+		{"recovery generate", barrierRecoveryGenerateRequest{}, qrdbtransport.BarrierGenerateRecoveryKeysRequest{}},
+		{"tenant init", tenantBarrierInitBody{}, qrdbtransport.TenantBarrierInitRequest{}},
+		{"tenant unseal", tenantBarrierUnsealBody{}, qrdbtransport.TenantBarrierUnsealRequest{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			local, sdk := reflect.TypeOf(tc.local), reflect.TypeOf(tc.sdk)
+			if local != sdk {
+				t.Fatalf("%s is a local copy of %s, not an alias of it", local, sdk)
+			}
+		})
 	}
 }

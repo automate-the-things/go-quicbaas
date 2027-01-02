@@ -68,13 +68,12 @@ const (
 
 // provenanceHarness is one relying party with one enrolled credential.
 type provenanceHarness struct {
-	service   *xkmssdk.WebAuthnService
-	verifier  *xkmssdk.WebAuthnFactorVerifier
-	user      xkmswebauthn.User
-	enrolled  *xkmswebauthn.MockAuthenticator
-	credID    []byte
-	credIDB64 string
-	factor    *qrdbsdk.AuthFactor
+	service  *xkmssdk.WebAuthnService
+	verifier *xkmssdk.WebAuthnFactorVerifier
+	user     xkmswebauthn.User
+	enrolled *xkmswebauthn.MockAuthenticator
+	credID   []byte
+	factor   *qrdbsdk.AuthFactor
 }
 
 // newProvenanceHarness builds a relying party over in-memory stores and runs a
@@ -84,8 +83,8 @@ func newProvenanceHarness(t *testing.T) *provenanceHarness {
 	t.Helper()
 	ctx := context.Background()
 
-	users := xkmswebauthn.NewMemoryUserStore()
-	creds := xkmswebauthn.NewMemoryCredentialStore()
+	users := newMemoryUserStore()
+	creds := newMemoryCredentialStore(t)
 
 	// Public registration enrols the first passkey of a NEW account in one
 	// real ceremony. go-xkms#1294 closed the other unauthenticated path --
@@ -131,26 +130,30 @@ func newProvenanceHarness(t *testing.T) *provenanceHarness {
 		t.Fatalf("finish registration: %v", err)
 	}
 
-	credIDB64 := base64.RawURLEncoding.EncodeToString(enrolled.CredentialID)
 	verifier, err := xkmssdk.NewWebAuthnFactorVerifier(service)
 	if err != nil {
 		t.Fatalf("build factor verifier: %v", err)
 	}
+	// The verifier binds a login to the factor's owner, so the factor names
+	// the account the ceremony created, as enrollFactor's does.
+	ownerID, err := xkmssdk.WebAuthnUserIDFromHandle(user.WebAuthnID())
+	if err != nil {
+		t.Fatalf("registrant user id: %v", err)
+	}
 
 	return &provenanceHarness{
-		service:   service,
-		verifier:  verifier,
-		user:      user,
-		enrolled:  enrolled,
-		credID:    enrolled.CredentialID,
-		credIDB64: credIDB64,
+		service:  service,
+		verifier: verifier,
+		user:     user,
+		enrolled: enrolled,
+		credID:   enrolled.CredentialID,
 		factor: &qrdbsdk.AuthFactor{
 			ID:     "factor-provenance",
 			Type:   qrdbsdk.AuthFactorFIDO2,
-			UserID: 0, // discoverable path; the session carries the user handle
+			UserID: ownerID,
 			// The Credential blob is EXACTLY what enrollFactor writes:
-			// the base64url credential-id string as bytes.
-			Credential: []byte(credIDB64),
+			// the raw credential id.
+			Credential: webAuthnFactorCredential(enrolled.CredentialID),
 		},
 	}
 }
@@ -191,10 +194,10 @@ func TestWebAuthnLogin_EnrolledKeyAuthenticates(t *testing.T) {
 
 	err := h.verifier.Verify(context.Background(), h.factor, qrdbtransport.VerifyChallenge{
 		Type:      qrdbtransport.FactorTypeFIDO2,
+		Nonce:     challenge,
 		Signature: assertionJSON(t, h.enrolled, challenge, h.user.WebAuthnID()),
 		MethodMetadata: map[string]string{
-			"session_id":    sessionID,
-			"credential_id": h.credIDB64,
+			"session_id": sessionID,
 		},
 	})
 	if err != nil {
@@ -226,10 +229,10 @@ func TestWebAuthnLogin_ClientSuppliedCOSEKeyCannotAuthenticate(t *testing.T) {
 	challenge, sessionID := h.challenge(t)
 	err = h.verifier.Verify(context.Background(), h.factor, qrdbtransport.VerifyChallenge{
 		Type:      qrdbtransport.FactorTypeFIDO2,
+		Nonce:     challenge,
 		Signature: assertionJSON(t, attacker, challenge, h.user.WebAuthnID()),
 		MethodMetadata: map[string]string{
 			"session_id":      sessionID,
-			"credential_id":   h.credIDB64,
 			"cose_public_key": base64.StdEncoding.EncodeToString(attackerKey),
 		},
 	})
@@ -258,10 +261,10 @@ func TestWebAuthnLogin_COSEKeyMetadataChangesNothing(t *testing.T) {
 		challenge, sessionID := h.challenge(t)
 		if err := h.verifier.Verify(context.Background(), h.factor, qrdbtransport.VerifyChallenge{
 			Type:      qrdbtransport.FactorTypeFIDO2,
+			Nonce:     challenge,
 			Signature: assertionJSON(t, attacker, challenge, h.user.WebAuthnID()),
 			MethodMetadata: map[string]string{
-				"session_id":    sessionID,
-				"credential_id": h.credIDB64,
+				"session_id": sessionID,
 			},
 		}); err == nil {
 			t.Fatal("an unenrolled key was accepted with no cose_public_key at all")
@@ -273,10 +276,10 @@ func TestWebAuthnLogin_COSEKeyMetadataChangesNothing(t *testing.T) {
 		challenge, sessionID := h.challenge(t)
 		if err := h.verifier.Verify(context.Background(), h.factor, qrdbtransport.VerifyChallenge{
 			Type:      qrdbtransport.FactorTypeFIDO2,
+			Nonce:     challenge,
 			Signature: assertionJSON(t, h.enrolled, challenge, h.user.WebAuthnID()),
 			MethodMetadata: map[string]string{
 				"session_id":      sessionID,
-				"credential_id":   h.credIDB64,
 				"cose_public_key": base64.StdEncoding.EncodeToString([]byte("not-a-cose-key")),
 			},
 		}); err != nil {
@@ -304,6 +307,7 @@ func TestWebAuthnLogin_CredentialIDMustMatchTheEnrolledFactor(t *testing.T) {
 
 	if err := h.verifier.Verify(context.Background(), h.factor, qrdbtransport.VerifyChallenge{
 		Type:      qrdbtransport.FactorTypeFIDO2,
+		Nonce:     challenge,
 		Signature: assertionJSON(t, other, challenge, h.user.WebAuthnID()),
 		MethodMetadata: map[string]string{
 			"session_id":    sessionID,

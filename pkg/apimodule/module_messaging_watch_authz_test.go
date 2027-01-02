@@ -74,6 +74,7 @@ func messagingWatchHandler(t *testing.T) http.Handler {
 	require.Equal(t, "messaging:watch", string(route.perm))
 
 	am := middleware.New(rbac.New(&fakeRoleServicer{}),
+		middleware.WithRoleResolver(&fakeRoleServicer{}),
 		middleware.WithAuthenticator(neverAuthenticates{}),
 		middleware.WithUserService(&fakeUserServicer{users: map[string]*user.User{}}),
 	)

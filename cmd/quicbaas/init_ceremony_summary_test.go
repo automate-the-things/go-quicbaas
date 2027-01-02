@@ -65,6 +65,12 @@ func TestFormatCeremonyInitializeResponse_JSONIsThePublicSummary(t *testing.T) {
 		TLSCertPEM: "-----BEGIN CERTIFICATE-----\ntls\n-----END CERTIFICATE-----\n",
 		State:      "enrolling",
 		ShareCount: 3,
+
+		Holders:               []qrdbtransport.CeremonyHolderCert{{Username: "alice", Role: "officer", CertPEM: "-----BEGIN CERTIFICATE-----\nalice\n-----END CERTIFICATE-----\n"}},
+		AdminCertPEM:          "-----BEGIN CERTIFICATE-----\nadmin\n-----END CERTIFICATE-----\n",
+		AdminKeyPEM:           []byte("generated-admin-key-marker"),
+		AdminCredentialSource: "generated",
+		SOCertPEM:             "-----BEGIN CERTIFICATE-----\nso\n-----END CERTIFICATE-----\n",
 	}
 	var out bytes.Buffer
 	require.NoError(t, formatCeremonyInitializeResponse(resp, "json", &out))
@@ -83,7 +89,13 @@ func TestFormatCeremonyInitializeResponse_JSONIsThePublicSummary(t *testing.T) {
 	assert.Equal(t, resp.TLSCertPEM, got["tls_cert_pem"])
 	assert.Equal(t, "enrolling", got["state"])
 	assert.EqualValues(t, 3, got["share_count"])
+	assert.Equal(t, resp.AdminCertPEM, got["admin_cert_pem"])
+	assert.Equal(t, "generated", got["admin_credential_source"])
+	assert.Equal(t, resp.SOCertPEM, got["so_cert_pem"])
+	assert.Len(t, got["holders"], 1)
 	assert.NotContains(t, out.String(), "PRIVATE KEY")
+	assert.NotContains(t, out.String(), "generated-admin-key-marker")
+	assert.NotContains(t, out.String(), "admin_key_pem")
 }
 
 // TestCeremonyInitializeSummary_ClassifiesEveryResponseField is the guard for

@@ -65,23 +65,23 @@ are relative to `/api/v1/sdlc`; gRPC methods belong to
 
 | capability | REST, QUIC | gRPC, Unix | MCP | embedded, Go SDK | permission |
 |---|---|---|---|---|---|
-| read a binding | `GET /projects/{projectID}/binding` | `GetBinding` | `sdlc_binding` | `Binding` | `sdlc:read` |
-| bind a project | `PUT /projects/{projectID}/binding` | `BindProject` | `sdlc_bind` | `Bind` | `sdlc:bind` |
-| unbind a project | `DELETE /projects/{projectID}/binding` | `UnbindProject` | `sdlc_unbind` | `Unbind` | `sdlc:unbind` |
-| provision a bound repository | `POST /projects/{projectID}/onboarding` | `Onboard` | `sdlc_onboard` | `Onboard` | `sdlc:bind` |
-| read conformance | `GET /projects/{projectID}/conformance` | `GetConformance` | `sdlc_conformance` | `Conformance` | `sdlc:read` |
-| onboard a new repository | `POST /repos/{repo}/onboarding` | `OnboardRepo` | `sdlc_project_onboard` | `OnboardRepo` | `sdlc:bind` |
-| adopt an issue | `POST /projects/{projectID}/adopt` (201) | `AdoptIssue` | `sdlc_adopt_issue` | `AdoptIssue` | `orchestrator:task_create` |
-| read open work | `GET /projects/{projectID}/open-work` | `GetOpenWork` | `sdlc_open_work` | `OpenWork` | `sdlc:read` |
-| read a pull request's reviewer | `GET /projects/{projectID}/pulls/{number}/reviewer` | `GetReviewerSelection` | `sdlc_reviewer` | `Reviewer` | `sdlc:read` |
-| override the reviewer | `PUT /projects/{projectID}/pulls/{number}/reviewer` | `SetReviewerOverride` | `sdlc_reviewer_set` | `SetReviewer` | `sdlc:bind` |
-| clear the override | `DELETE /projects/{projectID}/pulls/{number}/reviewer` | `ClearReviewerOverride` | `sdlc_reviewer_clear` | `ClearReviewer` | `sdlc:bind` |
-| file an issue | `POST /projects/{projectID}/issues` (201) | `FileIssue` | `sdlc_issue_create` | `FileIssue` | `sdlc:issue_create` |
-| list collaborators | `GET /projects/{projectID}/collaborators` | `ListCollaborators` | `sdlc_collaborators` | `Collaborators` | `sdlc:read` |
-| read a delivery | `GET /tasks/{taskID}/delivery` | `GetDelivery` | `sdlc_delivery` | `Delivery` | `sdlc:read` |
-| list the forges | `GET /forges` | `ListForges` | `sdlc_forges` | `ListForges` | `sdlc:read` |
-| read the worker image status | `GET /worker-image` | `GetWorkerImageStatus` | `quicbaas_sdlc_worker_image` | `WorkerImageStatus` | `worker_images:read` |
-| refresh the worker image | `POST /worker-image/refresh` (202; 409 while a pass runs or is queued) | `RefreshWorkerImage` | `quicbaas_sdlc_worker_image_refresh` | `RefreshWorkerImage` | `worker_images:refresh` |
+| read a binding | `GET /projects/{projectID}/binding` | `GetBinding` | `quicbaas_sdlc_v1_SDLCService_GetBinding` | `Binding` | `sdlc:read` |
+| bind a project | `PUT /projects/{projectID}/binding` | `BindProject` | `quicbaas_sdlc_v1_SDLCService_BindProject` | `Bind` | `sdlc:bind` |
+| unbind a project | `DELETE /projects/{projectID}/binding` | `UnbindProject` | `quicbaas_sdlc_v1_SDLCService_UnbindProject` | `Unbind` | `sdlc:unbind` |
+| provision a bound repository | `POST /projects/{projectID}/onboarding` | `Onboard` | `quicbaas_sdlc_v1_SDLCService_Onboard` | `Onboard` | `sdlc:bind` |
+| read conformance | `GET /projects/{projectID}/conformance` | `GetConformance` | `quicbaas_sdlc_v1_SDLCService_GetConformance` | `Conformance` | `sdlc:read` |
+| onboard a new repository | `POST /repos/{repo}/onboarding` | `OnboardRepo` | `quicbaas_sdlc_v1_SDLCService_OnboardRepo` | `OnboardRepo` | `sdlc:bind` |
+| adopt an issue | `POST /projects/{projectID}/adopt` (201) | `AdoptIssue` | `quicbaas_sdlc_v1_SDLCService_AdoptIssue` | `AdoptIssue` | `orchestrator:task_create` |
+| read open work | `GET /projects/{projectID}/open-work` | `GetOpenWork` | `quicbaas_sdlc_v1_SDLCService_GetOpenWork` | `OpenWork` | `sdlc:read` |
+| read a pull request's reviewer | `GET /projects/{projectID}/pulls/{number}/reviewer` | `GetReviewerSelection` | `quicbaas_sdlc_v1_SDLCService_GetReviewerSelection` | `Reviewer` | `sdlc:read` |
+| override the reviewer | `PUT /projects/{projectID}/pulls/{number}/reviewer` | `SetReviewerOverride` | `quicbaas_sdlc_v1_SDLCService_SetReviewerOverride` | `SetReviewer` | `sdlc:bind` |
+| clear the override | `DELETE /projects/{projectID}/pulls/{number}/reviewer` | `ClearReviewerOverride` | `quicbaas_sdlc_v1_SDLCService_ClearReviewerOverride` | `ClearReviewer` | `sdlc:bind` |
+| file an issue | `POST /projects/{projectID}/issues` (201) | `FileIssue` | `quicbaas_sdlc_v1_SDLCService_FileIssue` | `FileIssue` | `sdlc:issue_create` |
+| list collaborators | `GET /projects/{projectID}/collaborators` | `ListCollaborators` | `quicbaas_sdlc_v1_SDLCService_ListCollaborators` | `Collaborators` | `sdlc:read` |
+| read a delivery | `GET /tasks/{taskID}/delivery` | `GetDelivery` | `quicbaas_sdlc_v1_SDLCService_GetDelivery` | `Delivery` | `sdlc:read` |
+| list the forges | `GET /forges` | `ListForges` | `quicbaas_sdlc_v1_SDLCService_ListForges` | `ListForges` | `sdlc:read` |
+| read the worker image status | `GET /worker-image` | `GetWorkerImageStatus` | `quicbaas_sdlc_v1_SDLCService_GetWorkerImageStatus` | `WorkerImageStatus` | `worker_images:read` |
+| refresh the worker image | `POST /worker-image/refresh` (202; 409 while a pass runs or is queued) | `RefreshWorkerImage` | `quicbaas_sdlc_v1_SDLCService_RefreshWorkerImage` | `RefreshWorkerImage` | `worker_images:refresh` |
 | receive a forge webhook | `POST /webhook/{projectID}` (202) | MISSING | MISSING | MISSING | public: the forge's signature over the body |
 
 The [attention inbox](#attention-inbox) has its own table.
@@ -105,7 +105,8 @@ A bind switches the project's autonomy on. `?paused=true` binds without doing
 so, and never switches it off; the flag belongs to the request and is not
 stored on the binding. It parses as a boolean, and any other value is a `400`
 that binds nothing. gRPC carries it as `BindProjectRequest.paused` (field 3),
-MCP as the `sdlc_bind` boolean argument `paused`, and the SDKs as
+MCP as the boolean argument `paused` of
+`quicbaas_sdlc_v1_SDLCService_BindProject`, and the SDKs as
 `BindRequest.Paused` (Go) and `bind(..., paused?)` (TypeScript).
 
 ```json
@@ -422,8 +423,8 @@ delivery verification. The call returns when the job ends.
   switches autonomy off.
 
 Without `preflight` the step is not reported. gRPC carries it as
-`OnboardRepoRequest.preflight` (field 6), MCP as the `sdlc_project_onboard`
-boolean argument `preflight`, and the Go SDK as `RepoOnboardRequest.Preflight`.
+`OnboardRepoRequest.preflight` (field 6), MCP as the boolean argument
+`preflight` of `quicbaas_sdlc_v1_SDLCService_OnboardRepo`, and the Go SDK as `RepoOnboardRequest.Preflight`.
 
 A report with findings is still a `200`: the report is the answer. A missing
 `like`, a `repo` that differs from the path, or one that is the template's own

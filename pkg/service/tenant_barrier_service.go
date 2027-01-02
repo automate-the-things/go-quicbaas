@@ -61,11 +61,6 @@ type TenantBarrierServicer interface {
 	// (passphrase strategy). Empty key material is rejected by qrdb.
 	TenantBarrierUnseal(ctx context.Context, tenantID string, key []byte) error
 
-	// TenantBarrierUnsealShare submits a single Shamir share toward the
-	// per-tenant barrier's quorum threshold, automatically unsealing once enough
-	// distinct shares have been submitted.
-	TenantBarrierUnsealShare(ctx context.Context, tenantID, share string) (*qrdbtransport.TenantBarrierUnsealProgress, error)
-
 	// TenantBarrierSeal seals the per-tenant barrier.
 	TenantBarrierSeal(ctx context.Context, tenantID string) error
 
@@ -240,29 +235,6 @@ func (s *tenantBarrierService) TenantBarrierUnseal(ctx context.Context, tenantID
 	}
 	s.unsealed.notify(ctx, tenantID)
 	return nil
-}
-
-// TenantBarrierUnsealShare delegates a single Shamir share to qrdb and returns
-// the quorum progress.
-func (s *tenantBarrierService) TenantBarrierUnsealShare(ctx context.Context, tenantID, share string) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
-	if err := enforceTenantBinding(ctx, "tenant_barrier.unseal_share", tenantID); err != nil {
-		return nil, err
-	}
-	qrdb, err := s.client("tenant_barrier.unseal_share")
-	if err != nil {
-		return nil, err
-	}
-	progress, err := qrdb.TenantBarrierUnsealShare(ctx, &qrdbtransport.TenantBarrierUnsealShareRequest{
-		TenantID: tenantID,
-		Share:    share,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if progress != nil && progress.Complete {
-		s.unsealed.notify(ctx, tenantID)
-	}
-	return progress, nil
 }
 
 // TenantBarrierSeal delegates a seal to qrdb.

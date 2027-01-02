@@ -18,7 +18,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
@@ -27,24 +26,6 @@ import (
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
-
-// resetInitCeremonyFlags clears the package-level flag state cobra binds to,
-// so table entries cannot leak values into one another.
-func resetInitCeremonyFlags() {
-	initSOPin = ""
-	initUserPin = ""
-	initThreshold = 0
-	initOfficerSpec = nil
-	initHostname = ""
-	initSANs = nil
-	initCredSeal = ""
-	initUsername = ""
-	initCSRPath = ""
-	initOutputPath = ""
-	initAuthFactor = ""
-	initAuthRef = ""
-	initOutputFmt = "table"
-}
 
 // writeCSRFixture writes a placeholder CSR file and returns its path. The CLI
 // only reads and forwards the bytes; the server parses them.
@@ -152,8 +133,8 @@ func TestRunInitInitialize_SendsThePlanToTheServer(t *testing.T) {
 
 	req := fc.lastInitializeReq
 	require.NotNil(t, req)
-	assert.Equal(t, "so-pin", req.SOPin)
-	assert.Equal(t, "user-pin", req.UserPin)
+	assert.Equal(t, "so-pin", string(req.SOPin))
+	assert.Equal(t, "user-pin", string(req.UserPin))
 	assert.Equal(t, 2, req.Threshold)
 	require.Len(t, req.Officers, 2)
 	assert.Equal(t, "alice", req.Officers[0].Username)
@@ -163,7 +144,8 @@ func TestRunInitInitialize_SendsThePlanToTheServer(t *testing.T) {
 	got := out.String()
 	assert.Contains(t, got, "enrolling")
 	assert.Contains(t, got, "3 generated")
-	assert.Contains(t, got, "claim-share")
+	assert.Contains(t, got, "officer certificate")
+	assert.NotContains(t, got, "claim-share", "the summary must not name a removed command")
 }
 
 // TestRunInitInitialize_RequiresPINs verifies both PINs are mandatory: the
@@ -231,8 +213,8 @@ func TestRunInitOfficerRegister_SubmitsTheCSRAndWritesTheCert(t *testing.T) {
 	fb := &fakeBarrierClient{
 		officerRegisterFunc: func(_ context.Context, _ *qrdbtransport.OfficerRegisterRequest) (*qrdbtransport.OfficerRegisterResponse, error) {
 			return &qrdbtransport.OfficerRegisterResponse{
-				CertPEM:    []byte("-----BEGIN CERTIFICATE-----\nalice\n-----END CERTIFICATE-----\n"),
-				ShareIndex: 1,
+				CertPEM: "-----BEGIN CERTIFICATE-----\nalice\n-----END CERTIFICATE-----\n",
+				Role:    "unseal",
 			}, nil
 		},
 	}
@@ -257,10 +239,10 @@ func TestRunInitOfficerRegister_SubmitsTheCSRAndWritesTheCert(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(written), "BEGIN CERTIFICATE")
 
-	// Registration reports the share INDEX, never share bytes.
+	// Registration reports the officer and role, never share bytes.
 	got := out.String()
 	assert.Contains(t, got, "alice")
-	assert.Contains(t, got, "1")
+	assert.Contains(t, got, "unseal")
 }
 
 // TestRunInitOfficerRegister_RequiresUsernameAndCSR verifies both inputs are
@@ -338,8 +320,8 @@ func TestRunInitOfficerList_RendersTheRoster(t *testing.T) {
 	fb := &fakeBarrierClient{
 		officerListFunc: func(_ context.Context) ([]*qrdbtransport.OfficerStatus, error) {
 			return []*qrdbtransport.OfficerStatus{
-				{Username: "alice", ShareIndex: 1, AuthFactor: "mtls", CertThumbprint: "aa11"},
-				{Username: "bob", ShareIndex: 2, AuthFactor: "piv", CertThumbprint: "bb22"},
+				{Username: "alice", ShareIndex: 1, Factors: []string{"mtls"}, CertThumbprint: "aa11"},
+				{Username: "bob", ShareIndex: 2, Factors: []string{"piv"}, CertThumbprint: "bb22"},
 			}, nil
 		},
 	}
@@ -377,31 +359,6 @@ func TestRunInitOfficerList_EmptyRosterIsNotAnError(t *testing.T) {
 	assert.Contains(t, out.String(), "No Security Officers")
 }
 
-// TestRunInitOfficerStatus_ReportsClaimStateWithoutShares is the security
-// assertion for the status verb: it reports WHO has claimed, never WHAT.
-func TestRunInitOfficerStatus_ReportsClaimStateWithoutShares(t *testing.T) {
-	resetInitCeremonyFlags()
-	fb := &fakeBarrierClient{
-		officerClaimStatusFunc: func(_ context.Context) ([]*qrdbtransport.OfficerStatus, error) {
-			return []*qrdbtransport.OfficerStatus{
-				{Username: "alice", ShareIndex: 1, AuthFactor: "mtls", CertThumbprint: "aa11"},
-			}, nil
-		},
-	}
-	restore := withFakeBarrier(fb)
-	defer restore()
-
-	cmd := &cobra.Command{Use: "status"}
-	var out bytes.Buffer
-	cmd.SetOut(&out)
-	require.NoError(t, runInitOfficerStatusCommand(cmd, nil))
-
-	got := out.String()
-	assert.Contains(t, got, "alice")
-	assert.NotContains(t, strings.ToLower(got), "share_value")
-	assert.NotContains(t, strings.ToLower(got), "secret")
-}
-
 // =============================================================================
 // Command tree
 // =============================================================================
@@ -418,8 +375,7 @@ func TestInitCommandTree_ExposesTheFullCeremonyFlow(t *testing.T) {
 		byName[sub.Name()] = true
 	}
 	for _, want := range []string{
-		"initialize", "status", "officer",
-		"claim-cert", "claim-share", "sign-csr", "enroll-external-officer",
+		"initialize", "status", "officer", "sign-csr",
 	} {
 		assert.True(t, byName[want], "init is missing the %q verb", want)
 	}
@@ -436,7 +392,25 @@ func TestInitCommandTree_ExposesTheFullCeremonyFlow(t *testing.T) {
 	for _, sub := range officer.Commands() {
 		officerVerbs[sub.Name()] = true
 	}
-	for _, want := range []string{"register", "list", "status"} {
+	// No `status` verb: `list` reads the claim state, as in go-qrdb's CLI.
+	for _, want := range []string{"register", "list"} {
 		assert.True(t, officerVerbs[want], "init officer is missing the %q verb", want)
 	}
+}
+
+// resetInitCeremonyFlags clears the package-level flag state cobra binds to,
+// so table entries cannot leak values into one another.
+func resetInitCeremonyFlags() {
+	initSOPin = ""
+	initUserPin = ""
+	initThreshold = 0
+	initOfficerSpec = nil
+	initHostname = ""
+	initSANs = nil
+	initCredSeal = ""
+	initUsername = ""
+	initCSRPath = ""
+	initOutputPath = ""
+	initAuthFactor = ""
+	initOutputFmt = "table"
 }

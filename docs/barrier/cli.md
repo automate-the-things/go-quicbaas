@@ -18,7 +18,7 @@ its own group, `quicbaas iam tenant barrier`; see
 
 | Flag | Type | Default | Meaning |
 |---|---|---|---|
-| `--output` | string | `table` | `table`, `json` or `yaml`. For `yaml`, `status`, `rekey` and `recovery generate` print plain text, and `root-token` and `enable-encryption` print the table |
+| `--output` | string | `table` | `table`, `json` or `yaml`. For `yaml`, `status` and `recovery generate` print plain text, and `enable-encryption` prints the table |
 | `--transport` | string | `unix` | `unix`, `grpc`, `rest`, `mcp`, `quic` or `embedded` |
 | `--address` | string | per transport | Server address |
 | `--timeout` | duration | `30s` | Also bounds the wait for a passphrase on standard input |
@@ -65,18 +65,6 @@ An empty path or an empty file is refused. A PIN and a passphrase cannot both
 come from standard input. `barrier seal` reads its SO PIN differently; see
 [seal](#seal).
 
-### Shares and recovery keys
-
-`unseal-shares`, `root-token` and `recovery recover` need exactly one of:
-
-| Flag | Meaning |
-|---|---|
-| `--share <s>` | Repeat once per share |
-| `--shares-file <path>` | File with the shares; `-` is standard input |
-
-Neither or both gives `BarrierShareInputError`; an unreadable file gives
-`BarrierSharesFileError`; an empty one gives `BarrierSharesFileEmptyError`.
-
 ## Verbs
 
 ### status
@@ -89,31 +77,23 @@ quicbaas barrier status --output json
 The table shows the state, the strategy, whether it is hardware-backed, and the
 time of initialisation.
 
-### init
+### Bringing the barrier up
 
-| Flag | Default | Meaning |
-|---|---|---|
-| `--barrier-strategy` | `passphrase` | `none`, `passphrase` or `shamir` |
-| passphrase flags | | Required unless the strategy is `none`; refused with `none` |
-| SO PIN and user PIN flags | | Give both or neither. Refused with `none` (`PINsNotAllowedError`) |
+There is no `init` or `init-shamir` verb. go-qrdb brings the system barrier up
+only through the init ceremony, and refuses a separate initialise:
 
 ```bash
-quicbaas barrier init --passphrase-stdin < /run/secrets/passphrase
-quicbaas barrier init --passphrase-stdin \
-  --so-pin-file /run/secrets/so-pin --user-pin-file /run/secrets/user-pin < /run/secrets/passphrase
+# One passphrase, on the server host, before the first start.
+quicbaasd init --barrier-strategy passphrase
+# Custody split between officers, on a server in the sealed window.
+quicbaas init initialize --threshold 2 --so alice:alice.csr --so bob:bob.csr
 ```
 
-The barrier takes the strategy the server is configured with, whatever
-`--barrier-strategy` names. Only a call that carries the strategy to QuicBaaS's
-own handler is refused when the two differ: `mcp`, and `rest` on a node that
-started sealed. `unix` and `grpc` do not send it. On an initialised barrier,
-`init` without PINs changes nothing and succeeds. `none` stores data in clear
-text. `shamir` here takes one passphrase and seals no share to an officer.
-
-The split between officers is chosen on the server host, before the first start,
-with `quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3`; see
-[the Shamir flow](../bootstrap/cli.md#shamir-the-ceremony-flow). The `barrier init-shamir`
-verb was removed (#1830).
+`quicbaas init initialize` also needs both PINs; see
+[Ceremony verbs](#ceremony-verbs) and
+[the Shamir flow](../bootstrap/cli.md#shamir-the-ceremony-flow). No verb of this
+group submits a share. The `rekey`, `unseal-shares`, `root-token` and
+`recovery recover` verbs left with the go-qrdb operations they served.
 
 ### unseal
 
@@ -122,15 +102,6 @@ Takes the passphrase flags only.
 ```bash
 quicbaas barrier unseal --passphrase-stdin < /run/secrets/passphrase
 ```
-
-### unseal-shares
-
-```bash
-quicbaas barrier unseal-shares --shares-file /run/secrets/shares
-cat /run/secrets/shares | quicbaas barrier unseal-shares --shares-file -
-```
-
-The whole quorum goes in one call.
 
 ### seal
 
@@ -147,49 +118,22 @@ The PIN order is `--so-pin-stdin`, `QUICBAAS_SO_PIN`, `QUICBAAS_BARRIER_SO_PIN`.
 server needs the PIN when an SO PIN is set on it. There is no `--so-pin-file`
 here.
 
-### rekey
+### recovery generate
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--threshold` | `0` | New threshold, at least 2 |
-| `--total` | `0` | New share count, at least the threshold |
+| `--threshold` | `0` | Keys needed to recover, at least 2 |
 | SO PIN flags | | Required when an SO PIN is set on the server |
 
 ```bash
-quicbaas barrier rekey --threshold 3 --total 5 --so-pin-file /run/secrets/so-pin
+quicbaas barrier recovery generate --threshold 2 --so-pin-file /run/secrets/so-pin
 ```
 
-The server refuses a rekey without both numbers; repeat the present ones to keep
-the layout. The new shares are sealed to the officers and the old ones stop
-working.
-
-### recovery generate
-
-Same flags and rules as `rekey`.
-
-```bash
-quicbaas barrier recovery generate --threshold 2 --total 3 --so-pin-file /run/secrets/so-pin
-```
-
-The recovery keys are sealed to the enrolled recovery officers and are not
-printed.
-
-### recovery recover
-
-```bash
-quicbaas barrier recovery recover --shares-file /run/secrets/recovery-keys
-```
+The command takes no total: one key is sealed to each enrolled recovery officer,
+and `--threshold` of them are needed to recover. The keys are not printed.
 
 There is no verb for the recovery status or for deleting recovery keys; use the
 API ([api.md](api.md)).
-
-### root-token
-
-```bash
-quicbaas barrier root-token --shares-file /run/secrets/shares
-```
-
-The token is shown once.
 
 ### enable-encryption
 

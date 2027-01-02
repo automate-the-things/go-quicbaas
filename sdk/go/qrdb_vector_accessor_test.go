@@ -41,11 +41,15 @@ type qvecCall struct {
 	call func() error
 }
 
-// everyQVecCall lists all twenty verbs of go-qrdb's vector client.
+// everyQVecCall lists every verb of go-qrdb's vector client.
 func everyQVecCall(ctx context.Context, vc QRDBVectorClient) []qvecCall {
 	return []qvecCall{
 		{"CreateNamespace", func() error {
 			_, err := vc.CreateNamespace(ctx, &qrdbtransport.CreateNamespaceRequest{})
+			return err
+		}},
+		{"UpdateNamespace", func() error {
+			_, err := vc.UpdateNamespace(ctx, &qrdbtransport.UpdateNamespaceRequest{})
 			return err
 		}},
 		{"DeleteNamespace", func() error {

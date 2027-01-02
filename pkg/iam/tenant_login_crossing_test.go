@@ -15,6 +15,7 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -78,6 +79,19 @@ func (r *tenantPartitionedRBAC) Authorize(context.Context, *qrdbtransport.Identi
 	return nil
 }
 
+// ListOwnPermissions lists the permissions of the identity ctx carries.
+func (r *tenantPartitionedRBAC) ListOwnPermissions(ctx context.Context) ([]qrdbtransport.PermissionInfo, error) {
+	identity := qrdbsdk.IdentityFromContext(ctx)
+	if identity == nil {
+		return nil, errors.New("ListOwnPermissions: no identity on the context")
+	}
+	return r.ListPermissions(ctx, &qrdbtransport.Identity{
+		Subject:  identity.Subject,
+		TenantID: identity.TenantID,
+		Roles:    identity.Roles,
+	})
+}
+
 func (r *tenantPartitionedRBAC) ListPermissions(ctx context.Context, identity *qrdbtransport.Identity) ([]qrdbtransport.PermissionInfo, error) {
 	tenantID, _ := qrdbsdk.TenantFromContext(ctx)
 	r.resolvedTenant = tenantID
@@ -131,8 +145,8 @@ func registerPasskeyInTenant(t *testing.T, tenantID string, userID uint64, credI
 	t.Helper()
 
 	factors := &fakeUserAuthFactorClient{}
-	users := xkmswebauthn.NewMemoryUserStore()
-	creds := xkmswebauthn.NewMemoryCredentialStore()
+	users := newMemoryUserStore()
+	creds := newMemoryCredentialStore(t)
 	wt, err := newWebAuthnFactorWriteThrough(creds, users, factors, recorderOf(factors), tenantID, permissiveTestGate(), nil)
 	if err != nil {
 		t.Fatalf("newWebAuthnFactorWriteThrough: %v", err)

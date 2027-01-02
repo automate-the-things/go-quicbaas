@@ -43,6 +43,16 @@ func (c *QRDBAuditClient) EmitAudit(context.Context, qrdbtransport.AuditEvent) e
 	return &qrdbtransport.NotImplementedError{Method: "EmitAudit"}
 }
 
+// VerifyChain has no QuicBaaS route; it refuses and sends nothing.
+func (c *QRDBAuditClient) VerifyChain(context.Context) (*qrdbtransport.AuditVerifyResult, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "VerifyChain"}
+}
+
+// VerifyReplicatedChain has no QuicBaaS route; it refuses and sends nothing.
+func (c *QRDBAuditClient) VerifyReplicatedChain(context.Context, string) (*qrdbtransport.ChainContinuityResult, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "VerifyReplicatedChain"}
+}
+
 // QueryAudit is GET /v1/audit/events with go-qrdb's query parameters.
 // From and To are sent as RFC 3339 with fractional seconds, so a sub-second
 // range reaches the server unchanged.

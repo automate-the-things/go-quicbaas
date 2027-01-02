@@ -138,6 +138,7 @@ func TestSDKAgentCertIssuer_TheCAServiceCannotExportAKey(t *testing.T) {
 	resp, err := ca.IssueCertificate(context.Background(), &xkmssdk.IssueCertificateRequest{
 		CommonName:   "leaf.example.test",
 		ValidityDays: 1,
+		TenantID:     testAgentTenant,
 	})
 	if err != nil {
 		t.Fatalf("IssueCertificate: %v", err)
@@ -218,15 +219,22 @@ func TestSDKAgentCertIssuer_SignsACSRAndKeepsTheMatchingKey(t *testing.T) {
 	if err := ca.VerifyAsServerCert(leaf); err != nil {
 		t.Fatalf("issued leaf does not verify as a server certificate: %v", err)
 	}
-	assertSDKKeyMatches(t, issued.PrivateKey.Bytes(), leaf)
+	if err := issued.PrivateKey.WithBytes(func(key []byte) error {
+		assertSDKKeyMatches(t, key, leaf)
+		return nil
+	}); err != nil {
+		t.Fatalf("read the issued key: %v", err)
+	}
 
 	if leaf.Subject.CommonName != "agent-ses-4c1d20" {
 		t.Errorf("CommonName = %q", leaf.Subject.CommonName)
 	}
 	// The OU is what the control-plane register handler matches on. The
 	// IssueCertificate route could not express it at all.
-	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != sdkIssuerTenant {
-		t.Errorf("OU = %v, want %q", leaf.Subject.OrganizationalUnit, sdkIssuerTenant)
+	// The CA stamps the tenant as the certificate's only OU, whatever the
+	// request asked for; a fleet node is marked by the CA's record of it.
+	if len(leaf.Subject.OrganizationalUnit) != 1 || leaf.Subject.OrganizationalUnit[0] != testAgentTenant {
+		t.Errorf("OU = %v, want only the tenant %q", leaf.Subject.OrganizationalUnit, testAgentTenant)
 	}
 	if len(leaf.Subject.Organization) == 0 || leaf.Subject.Organization[0] != sdkIssuerTenant {
 		t.Errorf("O = %v, want the tenant", leaf.Subject.Organization)
@@ -235,12 +243,16 @@ func TestSDKAgentCertIssuer_SignsACSRAndKeepsTheMatchingKey(t *testing.T) {
 	assertSDKHasDNSName(t, leaf, "alias.example")
 
 	// The leaf carries the identity the fleet enrollment endpoint requires.
-	id, err := qrdbsdk.TenantFromCert(leaf, "")
+	certTenant, err := qrdbsdk.TenantFromCert(leaf, "")
 	if err != nil {
 		t.Fatalf("TenantFromCert: %v", err)
 	}
-	if id.TenantID != sdkIssuerTenant || id.Kind != qrdbsdk.SpiffeKindService {
-		t.Errorf("SPIFFE identity = tenant %q kind %q, want tenant %q kind %q", id.TenantID, id.Kind, sdkIssuerTenant, qrdbsdk.SpiffeKindService)
+	id, err := qrdbsdk.WorkloadFromCert(leaf)
+	if err != nil {
+		t.Fatalf("WorkloadFromCert: %v", err)
+	}
+	if certTenant != sdkIssuerTenant || id.Kind != qrdbsdk.SpiffeKindService {
+		t.Errorf("SPIFFE identity = tenant %q kind %q, want tenant %q kind %q", certTenant, id.Kind, sdkIssuerTenant, qrdbsdk.SpiffeKindService)
 	}
 
 	if len(issued.CAPEM) == 0 {
@@ -294,8 +306,10 @@ func TestSDKAgentCertIssuer_AppliesDefaults(t *testing.T) {
 	if len(leaf.Subject.Organization) == 0 || leaf.Subject.Organization[0] != sdkIssuerTenant {
 		t.Errorf("O = %v, want the tenant as the default", leaf.Subject.Organization)
 	}
-	if len(leaf.Subject.OrganizationalUnit) == 0 || leaf.Subject.OrganizationalUnit[0] != sdkIssuerTenant {
-		t.Errorf("OU = %v, want %q as the default", leaf.Subject.OrganizationalUnit, sdkIssuerTenant)
+	// The CA stamps the tenant as the certificate's only OU, whatever the
+	// request asked for; a fleet node is marked by the CA's record of it.
+	if len(leaf.Subject.OrganizationalUnit) != 1 || leaf.Subject.OrganizationalUnit[0] != testAgentTenant {
+		t.Errorf("OU = %v, want only the tenant %q", leaf.Subject.OrganizationalUnit, testAgentTenant)
 	}
 	if ca.LastSignCSR().ValidityDays != DefaultFleetNodeCertValidityDays {
 		t.Errorf("validity = %d, want the default %d", ca.LastSignCSR().ValidityDays, DefaultFleetNodeCertValidityDays)
@@ -335,7 +349,11 @@ func TestSDKAgentCertIssuer_MintsADistinctKeyPerCall(t *testing.T) {
 	}
 	defer second.PrivateKey.Destroy()
 
-	if string(first.PrivateKey.Bytes()) == string(second.PrivateKey.Bytes()) {
+	same, err := first.PrivateKey.Equal(second.PrivateKey)
+	if err != nil {
+		t.Fatalf("compare the issued keys: %v", err)
+	}
+	if same {
 		t.Fatal("two issuances returned the same private key")
 	}
 	if string(first.CertPEM) == string(second.CertPEM) {
@@ -574,7 +592,7 @@ func TestCheckFleetNodeCertIdentity(t *testing.T) {
 		{
 			name: "another tenant",
 			leaf: func(t *testing.T) *x509.Certificate {
-				return selfSignedSPIFFELeaf(t, "spiffe://quicbaas.test/tenant/other/svc/agent-1")
+				return selfSignedSPIFFELeaf(t, "spiffe://other/svc/agent-1")
 			},
 			wantTenant: "other",
 		},

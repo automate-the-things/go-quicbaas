@@ -130,6 +130,7 @@ func newEmbeddedRAGServer(t *testing.T) *Server {
 
 	srv, err := NewServer(cfg)
 	require.NoError(t, err)
+	srv.xkmsCA = firstBootTestCA(t) // first boot needs a CA (withTempServerCA)
 	require.NoError(t, srv.startStorage())
 	require.NoError(t, srv.startIndexes())
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")

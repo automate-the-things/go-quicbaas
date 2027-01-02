@@ -112,7 +112,7 @@ No seal credential is created: a node has no credential file and no
 environment variable for the seal. Each node starts under `seal.strategy: auto`.
 A node with a TPM that is already provisioned for the seal unseals with no
 person; any other node starts sealed and is unsealed over the API
-(`quicbaas barrier init`, then `quicbaas barrier unseal` after each restart).
+(`quicbaas init initialize` once, then `quicbaas barrier unseal` after each restart).
 See [A sealed pod](#a-sealed-pod).
 
 The SPIFFE trust domain is stamped into every certificate the cluster issues,
@@ -217,7 +217,7 @@ printf '%s' "$PP" | kubectl -n quicbaas exec -i quicbaas-<n> -- \
   quicbaas --address /var/run/quicbaas/quicbaas.sock barrier unseal --passphrase-stdin
 ```
 
-`$PP` holds the seal passphrase. On the first start run `barrier init` the same way first.
+`$PP` holds the seal passphrase. On the first start run `quicbaas init initialize` first.
 
 After the unseal the node closes the sealed listeners and boots in full, and it
 listens again only when that boot is complete. The liveness probe allows

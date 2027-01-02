@@ -22,7 +22,7 @@ where the row names another.
 | Models a node's backend serves | `GET .../backends/{backendName}/models` | `ListBackendModels` | `quicbaas_orchestrator_list_backend_models` | `ListBackendModels` |
 | Enroll with a certificate | `POST /api/v1/fleet/enroll` | `MISSING` | `MISSING` | `MISSING` |
 | Placement specs, drift, consents, actuations | [Placement specs](#placement-specs) | `DeclareFleetPlacementSpec` and the rest of [gRPC](#grpc) | `quicbaas_fleet_placement_*` | the gRPC names |
-| Worker image | [routes](engineering.md#on-demand) | `SDLCService` | `quicbaas_sdlc_worker_image*` | `client.SDLC()` |
+| Worker image | [routes](engineering.md#on-demand) | `SDLCService` | `quicbaas_sdlc_v1_SDLCService_GetWorkerImageStatus`, `quicbaas_sdlc_v1_SDLCService_RefreshWorkerImage` | `client.SDLC()` |
 
 ## REST
 
@@ -204,8 +204,8 @@ see [The worker image refresh](engineering.md#the-worker-image-refresh).
 | `quicbaas_fleet_heartbeat` | `orchestrator:agent_heartbeat` |
 | `quicbaas_fleet_disable` | `orchestrator:agent_remove` |
 | `quicbaas_fleet_enable` | `orchestrator:agent_register` |
-| `project_grant_fleet_node` | `project:grant` |
-| `project_revoke_fleet_node` | `project:revoke` |
+| `quicbaas_project_v1_ProjectService_GrantFleetNodeRole` | `project:grant` |
+| `quicbaas_project_v1_ProjectService_RevokeFleetNodeRole` | `project:revoke` |
 | `quicbaas_fleet_placement_declare` | `placement:manage` |
 | `quicbaas_fleet_placement_get`, `quicbaas_fleet_placement_list` | `placement:read` |
 | `quicbaas_fleet_placement_withdraw` | `placement:manage` |

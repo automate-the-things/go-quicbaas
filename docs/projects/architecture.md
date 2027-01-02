@@ -33,7 +33,7 @@ Tenant ─▶ Project ─▶ Job ─▶ Task
 | Git identity | `pkg/orchestration/project_git.go` | `GitAuthor`, `CommitSigning`, `RetiredSigningKey`, `KMSKeyRef` |
 | Service | `pkg/service/project_service.go` | `ProjectService`: request validation, reference checks, id minting, presence-based updates, grants |
 | Managed workspace | `pkg/service/project_provisioner.go`, `project_git.go` | `ProjectWorkspaceProvisioner`, `GitProvisioner` |
-| Transports | `pkg/api/rest/handlers_project.go`, `pkg/api/grpc/server_project.go`, `pkg/api/mcp/project_tools.go`, `pkg/api/mcp/fleet_admin_tools.go` | wire shapes only; every rule lives in the service |
+| Transports | `pkg/api/rest/handlers_project.go`, `pkg/api/grpc/server_project.go`, the MCP tools derived from `ProjectService` | wire shapes only; every rule lives in the service |
 | SDK | `sdk/go/client/project`, `sdk/go/transport/*/project_handler.go` | `quicbaas.Project` client |
 | CLI | `cmd/quicbaas/project.go` | `quicbaas project` |
 

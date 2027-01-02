@@ -131,14 +131,11 @@ quicbaasd start --config /etc/quicbaas/config.yaml --data-dir /var/lib/quicbaas
 
 Init ends by printing the next steps, each a command the CLI accepts:
 `quicbaasd start`, `quicbaas init officer register`, `quicbaas init initialize`,
-`quicbaas init claim-cert`, `quicbaas init claim-share` and
-`quicbaas barrier unseal-shares --shares-file`.
+`quicbaas init claim-cert` and `quicbaas init claim-share`.
 
-The `barrier init-shamir` verb, which then split the key between the registered
-officers, was removed (#1830), and a sealed server refuses
-`quicbaas init initialize`. So no verb seals shares to officers on a server that
-is started this way. `quicbaas barrier init --barrier-strategy shamir` creates
-the barrier from one passphrase and opens it, without officers' shares.
+The init ceremony, `quicbaas init initialize --threshold`, is the only way to
+bring the barrier up: the `barrier init`, `init-shamir`, `rekey` and
+`unseal-shares` verbs were removed.
 
 On a server whose shares are already sealed to officers:
 
@@ -148,15 +145,12 @@ quicbaas init claim-share --transport grpc \
   --address quicbaas.example.com:<grpc-port> --tls-ca ca.pem \
   --username alice --tls-cert alice.crt --tls-key alice.key \
   --output alice.share.json
-
-# 2. A quorum unseals. First boot then runs.
-quicbaas barrier unseal-shares --share "$SHARE_1" --share "$SHARE_2" --share "$SHARE_3"
 ```
 
 A claim does not work over the Unix socket, because the server identifies the
-officer by the TLS client certificate. The share for step 2 is the `value` field
-of the claimed JSON file. Give at least the threshold number of shares in one
-call; fewer are refused.
+officer by the TLS client certificate.
+Each holder submits their own share to the quorum the node collects; the CLI
+submits no shares.
 
 `quicbaas init initialize`, `sign-csr` and `enroll-external-officer` do not work
 before the unseal: a sealed server refuses them. The

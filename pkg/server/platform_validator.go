@@ -166,9 +166,13 @@ func (a *platformBearerAuthenticator) authenticateBearer(ctx context.Context, au
 	if strings.TrimSpace(ac.TenantID) == "" {
 		return nil, &PlatformBearerTenantRequiredError{}
 	}
-	// sub is the login name; the account is the verified uid claim.
+	// sub is the login name or, in a token minted for a user record, the
+	// account id in decimal. The account is the verified uid claim, so go-qrdb
+	// resolves it by that id and never by reading sub as a username. A service
+	// token carries no uid and resolves to no account.
 	return auth.MarkTokenSubject(&qrdbsdk.Identity{
 		Subject:          ac.Subject,
+		UserID:           ac.UserID,
 		TenantID:         ac.TenantID,
 		ScopePermissions: ac.Scopes,
 	}, ac.UserID), nil

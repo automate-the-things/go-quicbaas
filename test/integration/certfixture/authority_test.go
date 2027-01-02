@@ -97,7 +97,7 @@ func TestOpen_SecondProcessIssuesUnderTheSameRoot(t *testing.T) {
 		t.Fatalf("second Open: %v", err)
 	}
 	issued, err := second.IssueClient(context.Background(), ClientFixture{
-		CommonName: "runtime@certfixture.test",
+		CommonName: "runtime",
 		TenantID:   "acme",
 	})
 	if err != nil {
@@ -214,7 +214,7 @@ func TestIssueClient_CarriesTheTenantSPIFFESAN(t *testing.T) {
 
 	issued, err := a.IssueClient(context.Background(), ClientFixture{
 		File:       "admin",
-		CommonName: "admin@certfixture.test",
+		CommonName: "admin",
 		Email:      "admin@certfixture.test",
 		TenantID:   "system",
 	})
@@ -223,7 +223,7 @@ func TestIssueClient_CarriesTheTenantSPIFFESAN(t *testing.T) {
 	}
 
 	cert := issued.Certificate
-	want := "spiffe://" + trustDomain + "/tenant/system/user/admin@certfixture.test"
+	want := "spiffe://system/user/admin"
 	var uris []string
 	for _, u := range cert.URIs {
 		uris = append(uris, u.String())
@@ -264,7 +264,7 @@ func TestIssueWorkload_CarriesTheServiceSPIFFEID(t *testing.T) {
 	}
 
 	cert := issued.Certificate
-	want := "spiffe://" + trustDomain + "/tenant/acme/svc/pusher"
+	want := "spiffe://acme/svc/pusher"
 	var uris []string
 	for _, u := range cert.URIs {
 		uris = append(uris, u.String())
@@ -304,7 +304,7 @@ func TestIssueClient_RejectsATenantWithoutATrustDomain(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	_, err = a.IssueClient(context.Background(), ClientFixture{
-		CommonName: "admin@certfixture.test",
+		CommonName: "admin",
 		TenantID:   "system",
 	})
 	if !errors.Is(err, ErrNoTrustDomain) {
@@ -347,7 +347,7 @@ func TestDecodeCertificate_RejectsBadInput(t *testing.T) {
 func TestDecodeSigner_AcceptsWhatTheAdapterEncodesAndRejectsGarbage(t *testing.T) {
 	a := openTestAuthority(t)
 	issued, err := a.IssueClient(context.Background(), ClientFixture{
-		CommonName: "signer@certfixture.test",
+		CommonName: "signer",
 		TenantID:   "system",
 	})
 	if err != nil {

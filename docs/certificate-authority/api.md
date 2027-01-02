@@ -32,14 +32,14 @@ with `quicbaas_certificate_`.
 
 | Capability (SDK and embedded) | REST and QUIC | gRPC and Unix | MCP | Permission |
 |---|---|---|---|---|
-| `IssueCertificate` | `POST /issue` | `IssueCertificate` | `issue` | `certs:generate` |
-| `SignCSR` | `POST /sign-csr` | `SignCSR` | `sign_csr` | `certs:generate` |
-| `Chain` | `POST /chain` | `Chain` | `chain` | `certs:generate` |
-| `IssueDeviceIdentity` | `POST /device-identity` | `IssueDeviceIdentity` | `issue_device_identity` | `certs:generate` |
+| `IssueCertificate` | `POST /issue` | `IssueCertificate` | `issue` | `certs:issue` |
+| `SignCSR` | `POST /sign-csr` | `SignCSR` | `sign_csr` | `certs:issue` |
+| `Chain` | `POST /chain` | `Chain` | `chain` | `certs:issue` |
+| `IssueDeviceIdentity` | `POST /device-identity` | `IssueDeviceIdentity` | `issue_device_identity` | `certs:issue` |
 | `CrossSign` | `POST /cross-sign` | `CrossSign` | `cross_sign` | `ca:create` |
-| `RevokeCertificate` | `POST /revoke` [`certs:generate`] | `RevokeCertificate` [`certs:revoke`] | `revoke` [`certs:revoke`] | differs |
-| `VerifyCertificate` | `POST /verify` [`certs:generate`] | `VerifyCertificate` [`certs:read`] | `verify` [`certs:read`] | differs |
-| `GetTLSConfig` | `POST /tls-config` [`certs:generate`] | `GetTLSConfig` [`certs:read`] | `get_tls_config` [`certs:read`] | differs |
+| `RevokeCertificate` | `POST /revoke` [`certs:issue`] | `RevokeCertificate` [`certs:revoke`] | `revoke` [`certs:revoke`] | differs |
+| `VerifyCertificate` | `POST /verify` [`certs:issue`] | `VerifyCertificate` [`certs:read`] | `verify` [`certs:read`] | differs |
+| `GetTLSConfig` | `POST /tls-config` [`certs:issue`] | `GetTLSConfig` [`certs:read`] | `get_tls_config` [`certs:read`] | differs |
 | `GetCACertificate` | `GET /ca` | `GetCACertificate` | `get_ca` | `certs:read` |
 | `GetCABundle` | `GET /ca/bundle` | `MISSING` | `MISSING` | `certs:read` |
 | `CAInfo` | `GET /ca/info` | `MISSING` | `MISSING` | `certs:read` |
@@ -106,8 +106,8 @@ SDK: `Security().Trust()`. REST paths start with `/api/v1/trust`. gRPC service:
 | Capability | REST and QUIC | gRPC and Unix | MCP tool | Embedded |
 |---|---|---|---|---|
 | Read the cross-signed roots | `GET /cross-signed-roots` [`trust:read`] | `CrossSignedRootPool` [`certs:read`] | `quicbaas_trust_cross_signed_root_pool` [`certs:read`] | `CrossSignedRootPool`, `CrossSignedRoots` |
-| Import CAs named by AIA | `POST /auto-import-aia` [`trust:write`] | `AutoImportAIA` [`trust:write`] | `quicbaas_trust_auto_import_aia` [`certs:generate`] | `AutoImportAIA` |
-| Publish DANE records | `POST /publish-dane` [`trust:write`] | `PublishDANE` [`trust:write`] | `quicbaas_trust_publish_dane` [`certs:generate`] | `PublishDANE` |
+| Import CAs named by AIA | `POST /auto-import-aia` [`trust:write`] | `AutoImportAIA` [`trust:write`] | `quicbaas_trust_auto_import_aia` [`certs:issue`] | `AutoImportAIA` |
+| Publish DANE records | `POST /publish-dane` [`trust:write`] | `PublishDANE` [`trust:write`] | `quicbaas_trust_publish_dane` [`certs:issue`] | `PublishDANE` |
 
 - An MCP client calls the three tools directly. The SDK and the CLI do not read
   the roots or import a chain over their MCP transport: they do not use the

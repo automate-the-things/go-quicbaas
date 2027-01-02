@@ -18,12 +18,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	stderrors "errors"
 	"strings"
 	"testing"
 	"time"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -1050,4 +1052,35 @@ func TestCreateSDKCredentialClient_PropagatesSDKError(t *testing.T) {
 	_, err := createSDKCredentialClient()
 	require.Error(t, err)
 	assert.ErrorIs(t, err, wantErr)
+}
+
+func (f *fakeCredentialClient) CredentialSetRotationPolicy(context.Context, *qrdbtransport.CredentialSetRotationPolicyRequest) error {
+	return errors.New("CredentialSetRotationPolicy not expected")
+}
+
+func (f *fakeCredentialClient) CredentialRotationPolicy(context.Context, string) (*qrdbtransport.CredentialRotationPolicyResponse, error) {
+	return nil, errors.New("CredentialRotationPolicy not expected")
+}
+
+func (f *fakeCredentialClient) CredentialMigrationConflicts(context.Context) (*qrdbtransport.CredentialMigrationConflictsResponse, error) {
+	return nil, errors.New("CredentialMigrationConflicts not expected")
+}
+
+func (f *fakeCredentialClient) CredentialResolveMigrationConflict(context.Context, *qrdbtransport.CredentialResolveMigrationConflictRequest) error {
+	return errors.New("CredentialResolveMigrationConflict not expected")
+}
+
+// CredentialRetrieveVersionBuffer serves the retrieve the CLI makes through
+// the fake's CredentialRetrieveVersion, handing the value back in a buffer as
+// the pinned client does.
+func (f *fakeCredentialClient) CredentialRetrieveVersionBuffer(ctx context.Context, req *qrdbtransport.CredentialRetrieveVersionRequest) (*secure.Buffer, error) {
+	resp, err := f.CredentialRetrieveVersion(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	return secure.NewBufferFromBytes(append([]byte(nil), resp.Value...))
+}
+
+func (f *fakeCredentialClient) CredentialRetrieveBuffer(context.Context, string) (*secure.Buffer, error) {
+	return nil, errors.New("CredentialRetrieveBuffer not expected")
 }

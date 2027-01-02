@@ -23,7 +23,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/api"
 	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
@@ -43,7 +43,7 @@ type fakeProfile struct {
 	providers []orchestration.ProviderDescriptor
 	checker   service.ProjectInUseChecker
 	checkErr  error
-	modules   []qrdbsdk.ServiceModule
+	modules   []qrdbsdkserver.ServiceModule
 	startErr  error
 	log       *[]string
 }
@@ -53,7 +53,7 @@ func (p *fakeProfile) Enabled(*config.Config) bool                          { re
 func (p *fakeProfile) Registrations() profile.Registrations                 { return profile.Registrations{} }
 func (p *fakeProfile) Workflows() []*orchestration.WorkflowDefinition       { return p.workflows }
 func (p *fakeProfile) AccountProviders() []orchestration.ProviderDescriptor { return p.providers }
-func (p *fakeProfile) Modules() []qrdbsdk.ServiceModule                     { return p.modules }
+func (p *fakeProfile) Modules() []qrdbsdkserver.ServiceModule               { return p.modules }
 
 func (p *fakeProfile) InUseChecker(profile.Host) (service.ProjectInUseChecker, error) {
 	return p.checker, p.checkErr
@@ -107,7 +107,7 @@ func TestWithProfile_RefusesDuplicateAndNil(t *testing.T) {
 // checks and the same mount as a host's.
 func TestWithProfile_MountsItsModules(t *testing.T) {
 	var nilModule *NilHostModuleError
-	_, err := NewServer(config.Default(), WithProfile(&fakeProfile{name: "a", modules: []qrdbsdk.ServiceModule{nil}}))
+	_, err := NewServer(config.Default(), WithProfile(&fakeProfile{name: "a", modules: []qrdbsdkserver.ServiceModule{nil}}))
 	require.ErrorAs(t, err, &nilModule)
 }
 
@@ -184,6 +184,18 @@ func TestCheckRecordedProfiles_AnUnreachableStoreRefuses(t *testing.T) {
 	require.Error(t, (&Server{qrdbClient: &ShardedClient{}}).checkRecordedProfiles(context.Background()))
 }
 
+// TestCheckRecordedProfiles_ReadsAsTheServerItself: the check needs no
+// identity from its caller to refuse a profile the server is not composed with.
+func TestCheckRecordedProfiles_ReadsAsTheServerItself(t *testing.T) {
+	var log []string
+	srv := serverWithPlatformStore(t)
+	require.NoError(t, srv.startProfile(context.Background(), &fakeProfile{name: "past", log: &log}))
+
+	var missing *profile.ProfileNotComposedError
+	require.ErrorAs(t, srv.checkRecordedProfiles(context.Background()), &missing)
+	require.Equal(t, []string{"past"}, missing.Profiles)
+}
+
 // TestStartProfile_RecordsFirstAndStopsInReverse: a profile whose start
 // failed is recorded and stopped too, since it may have written something.
 func TestStartProfile_RecordsFirstAndStopsInReverse(t *testing.T) {
@@ -200,7 +212,9 @@ func TestStartProfile_RecordsFirstAndStopsInReverse(t *testing.T) {
 
 	records, err := srv.profileRecords()
 	require.NoError(t, err)
-	names, err := records.Names(ctx)
+	own, err := bindCallContext(ctx, srv.qrdbServiceContext)
+	require.NoError(t, err)
+	names, err := records.Names(own)
 	require.NoError(t, err)
 	require.Equal(t, []string{"a", "b"}, names)
 

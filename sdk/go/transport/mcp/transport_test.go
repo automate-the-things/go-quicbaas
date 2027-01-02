@@ -225,14 +225,6 @@ func TestTransport_MapToToolName(t *testing.T) {
 		{"quicbaas.Vector", "SearchByID", "quicbaas_vector_search_by_id"},
 		{"quicbaas.Vector", "Search", "quicbaas_vector_search"},
 
-		// Embedding operations
-		{"quicbaas.Embedding", "GenerateEmbedding", "quicbaas_embedding_generate"},
-		{"quicbaas.Embedding", "BatchGenerateEmbeddings", "quicbaas_embedding_batch"},
-		{"quicbaas.Embedding", "ListProviders", "quicbaas_embedding_list_providers"},
-		{"quicbaas.Embedding", "GetProviderInfo", "quicbaas_embedding_get_provider"},
-		{"quicbaas.Embedding", "SetDefaultProvider", "quicbaas_embedding_set_default"},
-		{"quicbaas.Embedding", "GetCacheStats", "quicbaas_embedding_cache_stats"},
-		{"quicbaas.Embedding", "ClearCache", "quicbaas_embedding_cache_clear"},
 		// Timeseries operations
 		{"quicbaas.Timeseries", "Write", "qrdb_ts_write_point"},
 		{"quicbaas.TimeSeries", "Query", "qrdb_ts_query"},
@@ -242,9 +234,6 @@ func TestTransport_MapToToolName(t *testing.T) {
 
 		// Object storage
 		{"quicbaas.ObjectStorage", "Put", "quicbaas_object_put"},
-		{"quicbaas.ObjectStorageAdmin", "CreateBackend", "quicbaas_object_admin_create_backend"},
-		{"quicbaas.ObjectStorageAdmin", "RunGarbageCollection", "quicbaas_object_admin_run_gc"},
-		{"quicbaas.ObjectStorageAdmin", "GetGarbageCollectionProgress", "quicbaas_object_admin_get_gc_progress"},
 
 		// IAM Tenant operations
 		{"quicbaas.IAM.Tenant", "Create", "quicbaas_iam_tenant_create"},

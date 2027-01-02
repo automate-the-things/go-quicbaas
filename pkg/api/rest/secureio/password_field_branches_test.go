@@ -167,7 +167,12 @@ func TestPasswordFieldUnmarshalExactFit(t *testing.T) {
 	if f.Size() != len(plaintext) {
 		t.Fatalf("Size() = %d, want %d", f.Size(), len(plaintext))
 	}
-	if string(f.Buffer().Bytes()) != string(plaintext) {
-		t.Fatalf("Bytes() = %q, want %q", f.Buffer().Bytes(), plaintext)
+	if err := f.Buffer().WithBytes(func(b []byte) error {
+		if string(b) != string(plaintext) {
+			t.Fatalf("buffer bytes = %q, want %q", b, plaintext)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithBytes = %v, want nil", err)
 	}
 }

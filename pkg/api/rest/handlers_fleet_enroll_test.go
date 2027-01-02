@@ -19,18 +19,16 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
@@ -257,28 +255,18 @@ func newFleetEnrollTestServer(t *testing.T, eventIngestURL string) *Server {
 	require.NoError(t, err)
 
 	srv.SetEventIngestURL(eventIngestURL)
+	// The fleet node certificate registry the CA sign path records into; it
+	// registers no node, so a test that needs a registrar sets its own.
+	srv.SetFleetRegistrar(fleetNodeCertRecords{})
 	return srv
 }
 
-// agentRegisterTestPeerCert mints a self-signed certificate carrying
-// OU=tenant (#1388) + Organization=tenant, clientAuth and serverAuth EKUs,
-// the CN as a name, and the tenant-scoped svc SPIFFE SAN the register handler
-// validates. Self-signed is fine here — the handler
-// authenticates by inspecting the parsed cert directly, not by
-// verifying the chain.
+// agentRegisterTestPeerCert issues the fleet node certificate the control
+// plane's issuer gives a node of tenantID named cn, through a real go-xkms CA
+// (issueFleetNodePeerCert).
 func agentRegisterTestPeerCert(t *testing.T, tenantID, cn string) *x509.Certificate {
 	t.Helper()
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(42),
-		Subject: pkix.Name{
-			CommonName:         cn,
-			Organization:       []string{tenantID},
-			OrganizationalUnit: []string{tenantID},
-		},
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		URIs:        []*url.URL{fleetNodeSPIFFEURI(t, tenantID, cn)},
-	}
-	return asFleetNodeCert(tmpl)
+	return issueFleetNodePeerCert(t, tenantID, tenantID, cn)
 }
 
 // TestHandleAgentRegister_AdvertisesEventIngestAddr asserts the
@@ -304,6 +292,7 @@ func TestHandleAgentRegister_AdvertisesEventIngestAddr(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, req)
 
+	// 3433 open question 7
 	if w.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -343,6 +332,7 @@ func TestHandleAgentRegister_RewritesWildcardIngestAddr(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, req)
 
+	// 3433 open question 7
 	if w.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -378,6 +368,7 @@ func TestHandleAgentRegister_OmitsEventIngestAddr(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, req)
 
+	// 3433 open question 7
 	if w.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -393,7 +384,18 @@ func TestHandleAgentRegister_OmitsEventIngestAddr(t *testing.T) {
 	}
 }
 
-// enrollWithCN posts an enrollment whose client certificate carries cn.
+// enrollWithCN posts an enrollment whose client certificate carries cn. Its
+// SPIFFE name is a fixed node name, the one form the CA issues for a common
+// name that is not a SPIFFE path segment; the CA recorded it as a fleet node.
+// enrollCNPeerCert is the recorded fleet node certificate enrollWithCN
+// presents.
+func enrollCNPeerCert(t *testing.T, cn string) *x509.Certificate {
+	t.Helper()
+	cert := caSignedFleetNodeCertNamed(t, "acme", xkmssdk.TrustedCASubject{CommonName: cn, Organization: "acme"}, qrdbsdk.SpiffeKindService, "agent01")
+	recordTestFleetNodeCert("acme", cert)
+	return cert
+}
+
 func enrollWithCN(t *testing.T, srv *Server, cn string) *httptest.ResponseRecorder {
 	t.Helper()
 	body := `{"tenant_id":"acme","bind_addr":"192.0.2.50:9091","hostname":"agent01"}`
@@ -401,7 +403,7 @@ func enrollWithCN(t *testing.T, srv *Server, cn string) *httptest.ResponseRecord
 	req.Host = "198.51.100.91:18080"
 	req.Header.Set("Content-Type", "application/json")
 	req.TLS = &tls.ConnectionState{
-		PeerCertificates: []*x509.Certificate{agentRegisterTestPeerCert(t, "acme", cn)},
+		PeerCertificates: []*x509.Certificate{enrollCNPeerCert(t, cn)},
 	}
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, req)
@@ -416,6 +418,7 @@ func TestHandleFleetEnroll_UnusableCommonNameIs400(t *testing.T) {
 
 	w := enrollWithCN(t, srv, "bad cn!")
 
+	// 3433 open question 7
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -433,6 +436,7 @@ func TestHandleFleetEnroll_InternalEnrollFailureIs500(t *testing.T) {
 
 	w := enrollWithCN(t, srv, "agent01")
 
+	// 3433 open question 7
 	if w.Code != http.StatusInternalServerError {
 		t.Fatalf("expected 500, got %d body=%s", w.Code, w.Body.String())
 	}
@@ -459,6 +463,7 @@ func TestAgentRegister_ReturnsMTLSClientID(t *testing.T) {
 	w := httptest.NewRecorder()
 	srv.HandleFleetEnroll(w, req)
 
+	// 3433 open question 7
 	if w.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d body=%s", w.Code, w.Body.String())
 	}

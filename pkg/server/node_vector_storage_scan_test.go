@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
 	"testing"
 	"time"
 
@@ -34,10 +35,11 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
-// fakeScanVectorClient models the pinned go-qrdb ListVectors: the cursor is an
-// offset applied only when it lies inside the namespace, at most 1000 vectors
-// come back per page, and NextCursor is offset+limit whenever more remain past
-// the page. At call shrinkAt the namespace shrinks to its first shrinkTo IDs.
+// fakeScanVectorClient models the pinned go-qrdb ListVectors: the cursor is
+// the ID the page starts at, a page lists the namespace in ID order, at most
+// 1000 vectors come back per page, and NextCursor is the page's last ID plus
+// one whenever more remain past the page. At call shrinkAt the namespace
+// shrinks to its first shrinkTo IDs.
 type fakeScanVectorClient struct {
 	qrdbtransport.VectorClient
 
@@ -49,8 +51,8 @@ type fakeScanVectorClient struct {
 	// mutate, when set, runs at call mutateAt before the page is served.
 	mutateAt int
 	mutate   func(f *fakeScanVectorClient)
-	// shuffle, when set, serves each page from a fresh order of ids, as
-	// qrdb rebuilds its listing from a map on every request.
+	// shuffle, when set, reads the namespace in a fresh storage order on
+	// every request, which the listing then puts in ID order.
 	shuffle *rand.Rand
 	// versions holds each id's stored version; an absent id reads as 0.
 	versions map[uint64]uint64
@@ -114,27 +116,22 @@ func (f *fakeScanVectorClient) ListVectors(_ context.Context, req *qrdbtransport
 	case limit > 1000:
 		limit = 1000
 	}
-	offset := 0
+	var fromID uint64
 	if req.Cursor != "" {
-		if _, err := fmt.Sscanf(req.Cursor, "%d", &offset); err != nil {
+		if _, err := fmt.Sscanf(req.Cursor, "%d", &fromID); err != nil {
 			return nil, err
 		}
 	}
-	ids := f.ids
+	ids := append([]uint64(nil), f.ids...)
 	if f.shuffle != nil {
-		ids = append([]uint64(nil), f.ids...)
 		f.shuffle.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
 	}
-	if offset > 0 && offset < len(ids) {
-		ids = ids[offset:]
-	}
-	if len(ids) > limit+1 {
-		ids = ids[:limit+1]
-	}
+	slices.Sort(ids)
+	ids = slices.DeleteFunc(ids, func(id uint64) bool { return id < fromID })
 	resp := &qrdbtransport.ListVectorsResponse{}
 	if len(ids) > limit {
 		ids = ids[:limit]
-		resp.NextCursor = fmt.Sprintf("%d", offset+limit)
+		resp.NextCursor = fmt.Sprintf("%d", ids[limit-1]+1)
 	}
 	for _, id := range ids {
 		resp.Vectors = append(resp.Vectors, &qrdbtransport.VectorData{ID: id, Version: f.versions[id], UpdatedAt: f.updated[id]})
@@ -167,15 +164,19 @@ func TestListAllVectors_DeleteBetweenCursorRequests(t *testing.T) {
 }
 
 // TestListAllVectors_ShrunkNamespaceWithStaleCountEnds keeps reporting the old
-// count after the namespace shrank: every pass is bounded, so the scan ends
-// with errIncompleteVectorScan instead of paging forever.
+// count after the namespace shrank mid-pass: every pass is bounded, the pass
+// that read vectors since removed is refused by their point reads, and the
+// scan ends with exactly the vectors that remain instead of paging forever.
 func TestListAllVectors_ShrunkNamespaceWithStaleCountEnds(t *testing.T) {
 	f := newFakeScanVectorClient(2500)
 	f.shrinkAt, f.shrinkTo, f.staleCount = 3, 1500, 2500
 
-	_, err := listAllVectors(context.Background(), f, &qrdbtransport.ListVectorsRequest{Namespace: "ns"}, nil)
-	require.Error(t, err)
-	assert.True(t, errors.Is(err, errIncompleteVectorScan), "got %v", err)
+	all, err := listAllVectors(context.Background(), f, &qrdbtransport.ListVectorsRequest{Namespace: "ns"}, nil)
+	require.NoError(t, err)
+	require.Len(t, all, 1500)
+	for i, v := range all {
+		require.Equal(t, uint64(i+1), v.ID)
+	}
 	assert.LessOrEqual(t, f.calls, nodeScanMaxPasses*(2500/nodeScanPageSize+2))
 }
 

@@ -300,6 +300,58 @@ func TestQueryIdentityMatches_ResolverFailureIsRefused(t *testing.T) {
 	assert.Contains(t, w.Body.String(), "caller is not a user")
 }
 
+// An account go-qrdb resolved reaches its own record by its name and by its id.
+// Another account whose username is that id is refused under it: a numeric
+// user_id names an account id, never a username.
+func TestQueryIdentityMatches_ResolvedAccountByNameAndID(t *testing.T) {
+	const ownerID, namesakeID uint64 = 30001, 30002
+	ownerIDText := strconv.FormatUint(ownerID, 10)
+	cases := map[string]struct {
+		accountID uint64
+		username  string
+		userID    string
+		want      bool
+	}{
+		"owner by name":                       {accountID: ownerID, username: "alice", userID: "alice", want: true},
+		"owner by id":                         {accountID: ownerID, username: "alice", userID: ownerIDText, want: true},
+		"owner under another name":            {accountID: ownerID, username: "alice", userID: "bob"},
+		"account named as the owner's id":     {accountID: namesakeID, username: ownerIDText, userID: ownerIDText},
+		"account named so, by its own id":     {accountID: namesakeID, username: ownerIDText, userID: strconv.FormatUint(namesakeID, 10), want: true},
+		"account named so, by the owner name": {accountID: namesakeID, username: ownerIDText, userID: "alice"},
+	}
+	credentials := map[string]func(uint64, string) *qrdbsdk.Identity{
+		"certificate": func(uint64, string) *qrdbsdk.Identity { return &qrdbsdk.Identity{TenantID: "t1"} },
+		"token": func(id uint64, name string) *qrdbsdk.Identity {
+			return auth.MarkTokenSubject(&qrdbsdk.Identity{Subject: name, UserID: id, TenantID: "t1"}, id)
+		},
+	}
+	srv := newModuleSupportServer(t)
+	for name, tc := range cases {
+		for credential, build := range credentials {
+			t.Run(name+"/"+credential, func(t *testing.T) {
+				identity := build(tc.accountID, tc.username)
+				identity.BindUser(tc.accountID, tc.username)
+				req := httptest.NewRequest(http.MethodGet, "/x?user_id="+tc.userID, nil)
+				w := httptest.NewRecorder()
+
+				var matched bool
+				srv.projectQRDBIdentity(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					subject, ok := requireSubject(w, r)
+					require.True(t, ok)
+					assert.Equal(t, tc.username, GetUsername(r.Context()))
+					assert.Equal(t, tc.accountID, subject.UserID)
+					matched = queryIdentityMatches(w, r, subject, resolvedCallerAccount(subject.UserID))
+				})).ServeHTTP(w, req.WithContext(qrdbsdk.WithIdentity(req.Context(), identity)))
+
+				assert.Equal(t, tc.want, matched)
+				if !tc.want {
+					assert.Equal(t, http.StatusForbidden, w.Code)
+				}
+			})
+		}
+	}
+}
+
 // A tenant_id mismatch is still refused after the user_id matched by account.
 func TestQueryIdentityMatches_OwnAccountIDWithForeignTenant(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/x?user_id=30001&tenant_id=other", nil)

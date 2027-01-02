@@ -24,39 +24,29 @@ is the method on `Security().Barrier()`, on every transport and embedded.
 | Capability | REST | gRPC / Unix | QUIC | MCP tool | SDK, embedded included | Permission |
 |---|---|---|---|---|---|---|
 | Status | `GET /status` | `BarrierStatus` | as REST | `qrdb_barrier_status` | `BarrierStatus` | `tenant_barrier:status` |
-| Initialise | `POST /initialize` | `BarrierInitialize` | as REST | `qrdb_barrier_initialize` | `BarrierInitialize` | `tenant_barrier:init` |
 | Unseal | `POST /unseal` | `BarrierUnseal` | as REST | `qrdb_barrier_unseal` | `BarrierUnseal` | `tenant_barrier:unseal` |
 | Seal | `POST /seal` | `BarrierSeal` | as REST | `qrdb_barrier_seal` | `BarrierSeal` | `tenant_barrier:seal` |
-| Submit one share | `POST /shamir/unseal-share` | `BarrierShamirUnsealShare` | as REST | `qrdb_barrier_shamir_unseal_share` | `BarrierUnsealWithShare` | `barrier:unseal-share` |
-| Submit all shares | `POST /shamir/unseal-shares` | `BarrierShamirUnsealShares` | as REST | `qrdb_barrier_shamir_unseal_shares` | `BarrierUnsealWithShares` | `barrier:unseal-share` |
-| Rekey | `POST /rekey` | `BarrierRekey` | as REST | `qrdb_barrier_rekey` | `BarrierRekey` | `seal:rekey` |
 | Generate recovery keys | `POST /recovery/generate` | `BarrierRecoveryGenerate` | as REST | `qrdb_barrier_recovery_generate` | `BarrierGenerateRecoveryKeys` | `seal:generate_recovery` |
-| Recover | `POST /recovery/recover` | `BarrierRecoveryRecover` | as REST | `qrdb_barrier_recovery_recover` | `BarrierRecoverWithKeys` | `seal:recover_with_keys` |
 | Delete recovery keys | `DELETE /recovery` | `BarrierRecoveryDelete` | as REST | `qrdb_barrier_recovery_delete` | `BarrierDeleteRecoveryKeys` | `seal:generate_recovery` |
 | Recovery status | `GET /recovery/status` | `BarrierRecoveryStatus` | as REST | `qrdb_barrier_recovery_status` | `BarrierHasRecoveryKeys` | `seal:status` |
-| Root token | `POST /root-token` | `BarrierRootToken` | as REST | `qrdb_barrier_root_token` | `BarrierGenerateRootToken` | `seal:bootstrap` |
 | Enable encryption | `POST /enable-encryption` | `BarrierEnableEncryption` | as REST | `qrdb_barrier_enable_encryption` | `BarrierEnableEncryption` | `seal:enable_encryption` |
 
 The permission column holds for `/api/v1/barrier`,
 `quicbaas.barrier.v1.Barrier` and the MCP tools. go-qrdb's own surface, that is
-`/v1/barrier` on a booted node and `qrdb.v1.QRDBService`, names four of them
+`/v1/barrier` on a booted node and `qrdb.v1.QRDBService`, names three of them
 differently:
 
 | Capability | Permission on go-qrdb's surface |
 |---|---|
 | Status | `seal:status` |
-| Initialise | `seal:bootstrap` |
 | Unseal | `seal:unseal` |
 | Seal | `seal:seal` |
 
-QuicBaaS has no Shamir initialise for the system barrier (#1830). go-qrdb's
-mount on a booted node also registers `POST /v1/barrier/shamir/initialize`
-(`seal:initialize_shamir`) and `POST /v1/barrier/shamir/seal-vote`
-(`seal:submit_seal_vote`). The Go
-SDK keeps the method `BarrierInitializeShamir`: over REST, QUIC and MCP it
-answers `CodeUnimplemented` without a call, and over gRPC and Unix the server
-refuses it with `PermissionDenied`. A client built with `WithEmbeddedQRDB` calls
-go-qrdb in process.
+The system barrier has no initialise route on any transport: go-qrdb brings it up
+only through the init ceremony (`quicbaasd init`, or `quicbaas init initialize`
+in the sealed window) and refuses a separate initialise. The share unseal, rekey,
+recover-with-keys and root-token operations left with the go-qrdb operations
+they served.
 
 The Go SDK's gRPC and Unix transports call go-qrdb's own service,
 `qrdb.v1.QRDBService`, which quicbaasd serves on the same listener.
@@ -71,32 +61,30 @@ A tenant's own barrier is served under
 
 | Field | On the wire |
 |---|---|
-| `secret` (initialize, unseal) | base64 |
+| `secret` (unseal) | base64 |
 | `passphrase` (enable-encryption, tenant init) | base64 |
 | `key` (tenant unseal) | base64 |
-| `share`, `shares`, `keys` | plain text; a share is already printable |
+| `share`, `shares` (tenant barrier) | plain text; a share is already printable |
 
 - Always encode. A value that is not base64 is refused with `400` and "barrier
   credential must be base64-encoded bytes". The message names no field and
   repeats no input.
 - A raw passphrase that happens to be valid base64, such as `password`, is
-  **not** refused. It decodes to other bytes, and an initialise done that way
-  gives a barrier whose passphrase is not the one you typed.
+  **not** refused. It decodes to other bytes, and a tenant barrier
+  initialised that way has a barrier whose passphrase is not the one you typed.
 - `GET /status` decodes into go-qrdb's `BarrierStatusResponse`.
 
-On `quicbaas.barrier.v1.Barrier`, gRPC declares every secret, PIN, share and
-recovery key as `bytes`. `quicbaas.tenant.v1.TenantBarrier` declares `key` and
+On `quicbaas.barrier.v1.Barrier`, gRPC declares every secret and PIN
+as `bytes`. `quicbaas.tenant.v1.TenantBarrier` declares `key` and
 `passphrase` as `bytes`, and `share` and `shares` as `string`. An MCP tool
 argument is a JSON string, which the server converts to bytes.
 
 ## Answers
 
-- Initialise, unseal, seal, `shamir/unseal-shares`, `recovery/recover`, delete
-  and `/api/v1` enable-encryption answer `204`. The others, `/v1`
-  enable-encryption included, answer `200` with a body.
-- No call returns a share or a recovery key. `rekey` and `recovery/generate`
-  return the numbers and how many were sealed to officers.
-- `shamir/unseal-share` returns `required`, `submitted` and `complete`.
+- Unseal, seal, delete and `/api/v1` enable-encryption answer `204`. The others,
+  `/v1` enable-encryption included, answer `200` with a body.
+- No call returns a share or a recovery key. `recovery/generate` returns the
+  numbers and how many were sealed to officers.
 - `initialized_at` is RFC 3339: with nanoseconds from QuicBaaS's own handlers,
   in whole seconds from `/v1/barrier/status` on a booted node.
 - Recovery status is `has_keys` on REST and `has_recovery_keys` on gRPC and MCP.

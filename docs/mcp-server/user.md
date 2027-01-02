@@ -36,7 +36,7 @@ quicbaas mcp tools --address quicbaas.example.com:11443
 
 # Call one.
 quicbaas mcp call quicbaas_readiness --address quicbaas.example.com:11443
-quicbaas mcp call quicbaas_scheduler_list_jobs --address quicbaas.example.com:11443
+quicbaas mcp call quicbaas_scheduler_v1_SchedulerService_ListJobs --address quicbaas.example.com:11443
 ```
 
 `--args` takes a JSON object shaped by the tool's `inputSchema`, which

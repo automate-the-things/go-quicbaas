@@ -30,6 +30,12 @@ harness (`harness_test.go`):
    seal YAML and `QUICBAAS_SEAL_STRATEGY=<id>` in the environment. The
    explicit setting wins over the strategy in the init marker.
 
+The system barrier has no separate initialize verb (go-qrdb brings it up only
+through the init ceremony): the daemon brings the data-plane `StorageBarrier`
+up at start with the strategy it was built with (`bestStrategy()` picks the
+single registered cloud strategy). The `CloudKMSStrategy` seals/unseals the
+root key autonomously via the KMS — no passphrase.
+
 `quicbaasd init` refuses to run without `iam.spiffe_trust_domain`. The harness
 gives the init step no configuration file and only `PATH` and `HOME` in its
 environment, so that setting is not there.

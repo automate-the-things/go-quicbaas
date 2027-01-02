@@ -69,6 +69,7 @@ func TestSDKAgentCertIssuer_PostsASignableCSRAndKeepsTheMatchingKey(t *testing.T
 		if req.Profile == pkgservice.FleetNodeCertProfile {
 			usages = pkgservice.FleetNodeCertExtKeyUsages()
 		}
+		// The pinned CA signs only for the tenant the request names.
 		cert, signErr := ca.SignCSR(r.Context(), req.CSRPEM, &xkmssdk.TrustedCASignOptions{
 			ValidityDays:      req.ValidityDays,
 			ExtKeyUsage:       usages,
@@ -117,6 +118,8 @@ func TestSDKAgentCertIssuer_PostsASignableCSRAndKeepsTheMatchingKey(t *testing.T
 	assert.Equal(t, "agent-agent01.example.com", csr.Subject.CommonName)
 	require.NotEmpty(t, csr.Subject.Organization)
 	assert.Equal(t, "automatethethings", csr.Subject.Organization[0])
+	// The subject OU carries the tenant (the CA stamps it as the only OU in
+	// any case), which the fleet enrollment endpoint reads.
 	require.NotEmpty(t, csr.Subject.OrganizationalUnit)
 	assert.Equal(t, "automatethethings", csr.Subject.OrganizationalUnit[0],
 		"the subject OU carries the tenant, which the fleet enrollment endpoint requires")
@@ -144,7 +147,10 @@ func TestSDKAgentCertIssuer_PostsASignableCSRAndKeepsTheMatchingKey(t *testing.T
 	// 4. The key the CLI kept is the certificate's. This is the half the deploy
 	//    copies to the target host; a mismatch fails at the agent's first
 	//    handshake, nowhere near here.
-	assertDeployKeyMatchesCertificate(t, out.PrivateKey.Bytes(), leaf)
+	require.NoError(t, out.PrivateKey.WithBytes(func(key []byte) error {
+		assertDeployKeyMatchesCertificate(t, key, leaf)
+		return nil
+	}))
 
 	// And it is the key that signed the CSR, so nothing was swapped in between.
 	csrPub, err := x509.MarshalPKIXPublicKey(csr.PublicKey)
@@ -167,9 +173,12 @@ func TestSDKAgentCertIssuer_RefusesALeafWithoutAServiceSAN(t *testing.T) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		// The CA names the request's tenant, as go-xkms requires, but is
+		// given no SPIFFE trust domain, so it synthesizes no svc SAN.
 		cert, signErr := ca.SignCSR(r.Context(), req.CSRPEM, &xkmssdk.TrustedCASignOptions{
 			ValidityDays: req.ValidityDays,
 			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+			TenantID:     req.TenantID,
 		})
 		if signErr != nil {
 			http.Error(w, signErr.Error(), http.StatusUnprocessableEntity)

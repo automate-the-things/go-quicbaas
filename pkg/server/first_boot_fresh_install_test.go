@@ -120,7 +120,7 @@ type freshInstall struct {
 func newFreshInstall(t *testing.T) *freshInstall {
 	t.Helper()
 
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Auth.AllowPasswordAuth = false
 	srv.config.Auth.InsecureDevMode = false
 
@@ -188,7 +188,7 @@ func (f *freshInstall) requireFresh(t *testing.T) {
 // first-boot branch ran.
 func newFreshInstallNode(t *testing.T) *Server {
 	t.Helper()
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init")
 	t.Cleanup(func() { assert.NoError(t, srv.stopQRDBNode(), "stopping the qrdb node") })
 	srv.qrdbClient = newNodeBackedShardedClient(srv.qrdbNode)

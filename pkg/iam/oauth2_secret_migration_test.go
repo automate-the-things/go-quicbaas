@@ -59,12 +59,12 @@ func currentSecretHash(t *testing.T, secret string) string {
 // tests exercise the protected-memory contract rather than routing around it.
 func hashChosenSecret(t *testing.T, secret string) (string, error) {
 	t.Helper()
-	sec, err := secure.NewSecret([]byte(secret))
+	sec, err := secure.NewSecret(context.Background(), []byte(secret))
 	if err != nil {
 		t.Fatalf("secure.NewSecret: %v", err)
 	}
 	defer sec.Destroy()
-	return HashClientSecret(sec)
+	return HashClientSecret(context.Background(), sec)
 }
 
 // assertRotationRequired asserts a refusal that names the remedy: the record is
@@ -304,7 +304,7 @@ func TestHashClientSecret_ProducesVerifiableStoredForm(t *testing.T) {
 	// not treated as a rotation case — it is the current form, not a legacy one.
 	ok, err := verifyClientSecret(stored, secret)
 	if !ok || err != nil {
-		t.Fatalf("verifyClientSecret(HashClientSecret(s), s) = (%v,%v), want (true,nil)", ok, err)
+		t.Fatalf("verifyClientSecret(HashClientSecret(context.Background(), s), s) = (%v,%v), want (true,nil)", ok, err)
 	}
 
 	// Salted: the same secret hashed twice must not collide, or a stolen store
@@ -421,7 +421,7 @@ func TestValidateClientSecret_CostsTheSameWhateverTheStoredState(t *testing.T) {
 // checked because a nil pointer is the one empty input the type does permit.
 func TestHashClientSecret_RefusesEmpty(t *testing.T) {
 	t.Run("an empty secret cannot be constructed at all", func(t *testing.T) {
-		sec, err := secure.NewSecret([]byte(""))
+		sec, err := secure.NewSecret(context.Background(), []byte(""))
 		if err == nil {
 			sec.Destroy()
 			t.Fatal("secure.NewSecret accepted an empty secret; the provisioning guarantee this test documents is gone")
@@ -429,12 +429,12 @@ func TestHashClientSecret_RefusesEmpty(t *testing.T) {
 	})
 
 	t.Run("nil is refused", func(t *testing.T) {
-		got, err := HashClientSecret(nil)
+		got, err := HashClientSecret(context.Background(), nil)
 		if !errors.Is(err, ErrSecretEmpty) {
-			t.Fatalf("HashClientSecret(nil) error = %v, want ErrSecretEmpty", err)
+			t.Fatalf("HashClientSecret(context.Background(), nil) error = %v, want ErrSecretEmpty", err)
 		}
 		if got != "" {
-			t.Fatalf("HashClientSecret(nil) returned a digest %q; an empty secret must never be storable", got)
+			t.Fatalf("HashClientSecret(context.Background(), nil) returned a digest %q; an empty secret must never be storable", got)
 		}
 	})
 }

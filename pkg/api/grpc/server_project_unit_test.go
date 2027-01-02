@@ -23,11 +23,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
+	"github.com/jeremyhahn/go-quicbaas/pkg/writerclass"
 )
 
 // =============================================================================
@@ -521,6 +523,43 @@ func TestProjectServer_AgentRoleErrorMapping(t *testing.T) {
 // projectToProto returns nil for a nil input.
 func TestProjectToProto_Nil(t *testing.T) {
 	assert.Nil(t, projectToProto(nil))
+}
+
+// projectToProto carries the writer-class record: absent without a record, and
+// without an owner when the record names none.
+func TestProjectToProto_Writer(t *testing.T) {
+	tests := []struct {
+		name   string
+		writer writerclass.Record
+		want   *pb.ProjectWriter
+	}{
+		{name: "no record"},
+		{
+			name:   "api",
+			writer: writerclass.Record{Class: writerclass.ClassAPI},
+			want:   &pb.ProjectWriter{Class: "api"},
+		},
+		{
+			name: "controller with its owner",
+			writer: writerclass.Record{
+				Class: writerclass.ClassController,
+				Owner: writerclass.OwnerReference{Kind: "Fleet", Name: "blue"},
+			},
+			want: &pb.ProjectWriter{
+				Class: "controller",
+				Owner: &pb.ProjectWriterOwner{Kind: "Fleet", Name: "blue"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			project := sampleProject()
+			project.Writer = tt.writer
+			got := projectToProto(project).GetWriter()
+			assert.True(t, proto.Equal(tt.want, got), "want %v, got %v", tt.want, got)
+			assert.Equal(t, tt.want == nil, got == nil, "writer presence")
+		})
+	}
 }
 
 // =============================================================================

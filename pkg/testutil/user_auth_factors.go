@@ -51,6 +51,10 @@ type MemoryUserAuthFactors struct {
 	// nextID generates deterministic factor ids so assertions can be exact.
 	nextID int
 
+	// versions holds each user's factor-set version, which moves on every
+	// membership change as go-qrdb's does.
+	versions map[uint64]uint64
+
 	// AddErr, when non-nil, is returned by Add instead of persisting. Tests
 	// use it to drive the enrollment-failure path.
 	AddErr error
@@ -65,8 +69,9 @@ var (
 // NewMemoryUserAuthFactors constructs an empty in-memory factor store.
 func NewMemoryUserAuthFactors() *MemoryUserAuthFactors {
 	return &MemoryUserAuthFactors{
-		factors: make(map[string]*qrdbsdk.AuthFactor),
-		index:   make(map[string]string),
+		factors:  make(map[string]*qrdbsdk.AuthFactor),
+		index:    make(map[string]string),
+		versions: make(map[uint64]uint64),
 	}
 }
 
@@ -88,7 +93,12 @@ func (m *MemoryUserAuthFactors) Add(_ context.Context, userID uint64, factor *qr
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.addLocked(userID, factor)
+}
 
+// addLocked persists the factor and its indexes and moves the user's
+// factor-set version. m.mu must be held.
+func (m *MemoryUserAuthFactors) addLocked(userID uint64, factor *qrdbsdk.AuthFactor) error {
 	keys := m.indexKeysFor(factor)
 	for _, key := range keys {
 		if existingID, ok := m.index[key]; ok {
@@ -112,7 +122,101 @@ func (m *MemoryUserAuthFactors) Add(_ context.Context, userID uint64, factor *qr
 	for _, key := range keys {
 		m.index[key] = stored.ID
 	}
+	m.versions[userID]++
 	return nil
+}
+
+// AddConditional adds the factor only when cond holds against the user's
+// factor set under the same lock as the add, and returns the version the add
+// committed. A refused condition returns *qrdbsdk.FactorConditionFailedError
+// and enrolls nothing.
+func (m *MemoryUserAuthFactors) AddConditional(_ context.Context, userID uint64, factor *qrdbsdk.AuthFactor, cond qrdbsdk.FactorAddCondition) (uint64, error) {
+	if m.AddErr != nil {
+		return 0, m.AddErr
+	}
+	if err := cond.Validate(); err != nil {
+		return 0, err
+	}
+	if factor == nil || len(factor.Credential) == 0 || userID == 0 {
+		return 0, qrdbsdk.ErrInvalidFactor
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	current := m.versions[userID]
+	if cond.ExpectedVersion != nil && *cond.ExpectedVersion != current {
+		return 0, &qrdbsdk.FactorConditionFailedError{
+			UserID:          userID,
+			Type:            factor.Type,
+			Condition:       qrdbsdk.FactorConditionExpectedVersion,
+			ExpectedVersion: *cond.ExpectedVersion,
+			CurrentVersion:  current,
+		}
+	}
+	if cond.NoActiveOfType {
+		for _, f := range m.factors {
+			if f.UserID == userID && f.Type == factor.Type && f.IsActive() {
+				return 0, &qrdbsdk.FactorConditionFailedError{
+					UserID:           userID,
+					Type:             factor.Type,
+					Condition:        qrdbsdk.FactorConditionNoActiveOfType,
+					CurrentVersion:   current,
+					ExistingFactorID: f.ID,
+				}
+			}
+		}
+	}
+	if err := m.addLocked(userID, factor); err != nil {
+		return 0, err
+	}
+	return m.versions[userID], nil
+}
+
+// FactorSetVersion returns the user's factor-set version: 0 until the first
+// membership change.
+func (m *MemoryUserAuthFactors) FactorSetVersion(_ context.Context, userID uint64) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.versions[userID], nil
+}
+
+// Delete hard-deletes an active factor and its index entries, as go-qrdb's
+// rollback of an add does. A revoked factor is refused, and force has
+// Remove's meaning for the user's last active factor.
+func (m *MemoryUserAuthFactors) Delete(_ context.Context, factorID string, force bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	f, ok := m.factors[factorID]
+	if !ok {
+		return &FactorNotFoundError{FactorID: factorID}
+	}
+	if f.RevokedAt != nil {
+		return &qrdbsdk.FactorRevokedError{FactorID: factorID}
+	}
+	if !force && m.lastActiveLocked(f.UserID, factorID) {
+		return &qrdbsdk.LastFactorError{UserID: f.UserID, FactorID: factorID}
+	}
+	for _, key := range m.indexKeysFor(f) {
+		if m.index[key] == factorID {
+			delete(m.index, key)
+		}
+	}
+	delete(m.factors, factorID)
+	m.versions[f.UserID]++
+	return nil
+}
+
+// lastActiveLocked reports whether no active factor of userID other than
+// factorID exists. m.mu must be held.
+func (m *MemoryUserAuthFactors) lastActiveLocked(userID uint64, factorID string) bool {
+	for id, other := range m.factors {
+		if id != factorID && other.UserID == userID && other.IsActive() {
+			return false
+		}
+	}
+	return true
 }
 
 // indexKeysFor returns every index key a factor occupies.
@@ -235,20 +339,12 @@ func (m *MemoryUserAuthFactors) Remove(_ context.Context, factorID string, force
 	}
 	// As go-qrdb does: a non-forced removal of the user's last active
 	// factor is refused and leaves the factor active.
-	if !force && f.IsActive() {
-		last := true
-		for id, other := range m.factors {
-			if id != factorID && other.UserID == f.UserID && other.IsActive() {
-				last = false
-				break
-			}
-		}
-		if last {
-			return &qrdbsdk.LastFactorError{UserID: f.UserID, FactorID: factorID}
-		}
+	if !force && f.IsActive() && m.lastActiveLocked(f.UserID, factorID) {
+		return &qrdbsdk.LastFactorError{UserID: f.UserID, FactorID: factorID}
 	}
 	now := time.Now().UTC()
 	f.RevokedAt = &now
+	m.versions[f.UserID]++
 	return nil
 }
 

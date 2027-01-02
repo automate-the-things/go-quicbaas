@@ -75,7 +75,7 @@ func TestServer_StartMessaging_TT_StartFailurePropagates(t *testing.T) {
 // watch-bridge start failure aborts startWatchBridge.
 func TestServer_StartWatchBridge_TT_StartFailurePropagates(t *testing.T) {
 	saveAndRestoreSeams(t)
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Server.Embedded = true
 
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
@@ -97,7 +97,7 @@ func TestServer_StartWatchBridge_TT_StartFailurePropagates(t *testing.T) {
 // invalid configuration.
 func TestServer_StartGRPCServer_TT_RoutingValidationFailurePropagates(t *testing.T) {
 	saveAndRestoreSeams(t)
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Server.Embedded = false
 
 	require.NoError(t, srv.initStandaloneQRDBNode(), "qrdb node init must succeed")
@@ -244,7 +244,7 @@ func TestServer_StartBackupManager_TT_InvalidEncryptionKeySize(t *testing.T) {
 // session-event-log wiring that the disabled-feature lifecycle tests skip.
 func TestServer_StartOrchestration_TT_FullWiring(t *testing.T) {
 	saveAndRestoreSeams(t)
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Server.Embedded = true
 	srv.config.Orchestration.Enabled = true
 
@@ -308,7 +308,7 @@ func TestServer_InitClusteredQRDBNode_TT_MultiNodeMTLS(t *testing.T) {
 // dial), so the branch runs hermetically.
 func TestServer_StartOrchestration_TT_OllamaBackend(t *testing.T) {
 	saveAndRestoreSeams(t)
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Server.Embedded = true
 	srv.config.Orchestration.Enabled = true
 

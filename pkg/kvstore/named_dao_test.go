@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 )
 
 // namedPageSize is a page size the listing tests store more records than.
@@ -226,7 +227,7 @@ func TestNamedDAO_ConcurrentPutAndDelete(t *testing.T) {
 // "absent" when the store refused it.
 func TestNamedDAO_CancelledContextIsAnError(t *testing.T) {
 	t.Parallel()
-	stg, err := qrdbsdk.NewFileStorage(t.TempDir())
+	stg, err := qrdbstorage.NewFileStorage(t.TempDir())
 	if err != nil {
 		t.Fatalf("NewFileStorage: %v", err)
 	}

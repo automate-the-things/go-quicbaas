@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	xkmsauth "github.com/jeremyhahn/go-xkms/pkg/auth"
 	xkmscaprovider "github.com/jeremyhahn/go-xkms/pkg/ca/provider"
@@ -53,7 +53,7 @@ func authenticatedTenant(tenant string) context.Context {
 
 // newXKMSCATenantModule builds the xkms service module the way the node
 // hosts it, without the PIV login option.
-func newXKMSCATenantModule(t *testing.T, srv *Server) qrdbsdk.ServiceModule {
+func newXKMSCATenantModule(t *testing.T, srv *Server) qrdbsdkserver.ServiceModule {
 	t.Helper()
 	module, err := xkmssdk.NewServiceModule(
 		func() *xkmslib.XKMSService {
@@ -126,12 +126,13 @@ func TestXKMSCATenant_CanonicalSignCSRRecordsCallerTenantAndTenantRevokes(t *tes
 
 	var spiffe string
 	for _, u := range leaf.URIs {
-		if strings.HasPrefix(u.String(), "spiffe://example.org/") {
+		if u.Scheme == "spiffe" {
 			spiffe = u.String()
 		}
 	}
-	require.NotEmpty(t, spiffe, "the leaf carries a SPIFFE SAN in the operator trust domain")
-	require.Contains(t, spiffe, "acme", "the SPIFFE SAN names the signing tenant")
+	require.NotEmpty(t, spiffe, "the leaf carries a tenant SPIFFE SAN")
+	require.True(t, strings.HasPrefix(spiffe, "spiffe://acme/"),
+		"the SPIFFE SAN's trust domain is the signing tenant: %s", spiffe)
 
 	globex := authenticatedTenant("globex")
 	_, err = services.callCtx(t, globex, "xkms.v1.KeystoreService", "RevokeCertificate",
@@ -143,8 +144,9 @@ func TestXKMSCATenant_CanonicalSignCSRRecordsCallerTenantAndTenantRevokes(t *tes
 	require.NoError(t, err, "the signing tenant revokes its own certificate")
 }
 
-// A system caller keeps today's behaviour: the certificate is recorded for
-// the system scope, which CertificateTenant reports as "".
+// A system caller's certificate is recorded for the system tenant, and a
+// tenant SPIFFE SAN on it names the system tenant: the CA takes no request
+// without a tenant, and the system tenant's certificates name it.
 func TestXKMSCATenant_CanonicalSignCSRAsSystemStaysSystemScoped(t *testing.T) {
 	pc, services := newXKMSCATenantServices(t)
 	sys := tenantctx.WithSystem(context.Background())
@@ -153,9 +155,12 @@ func TestXKMSCATenant_CanonicalSignCSRAsSystemStaysSystemScoped(t *testing.T) {
 
 	owner, err := pc.CertificateTenant(sys, leaf.SerialNumber)
 	require.NoError(t, err)
-	require.Equal(t, "", owner, "a system-signed certificate stays in the system scope")
+	require.Equal(t, tenantctx.SystemTenantID, owner, "a system-signed certificate is recorded for the system tenant")
 	for _, u := range leaf.URIs {
-		require.NotContains(t, u.String(), "/tenant/", "a system-signed certificate carries no tenant SPIFFE SAN")
+		if u.Scheme == "spiffe" {
+			require.True(t, strings.HasPrefix(u.String(), "spiffe://"+tenantctx.SystemTenantID+"/"),
+				"a system-signed certificate's tenant SPIFFE SAN names the system tenant: %s", u.String())
+		}
 	}
 }
 
@@ -199,7 +204,7 @@ func TestXKMSCATenant_CanonicalIssueCertificateRecordsCallerTenantAndTenantRevok
 }
 
 // A certificate a system caller issues through the canonical IssueCertificate
-// stays in the system scope.
+// is recorded for the system tenant.
 func TestXKMSCATenant_CanonicalIssueCertificateAsSystemStaysSystemScoped(t *testing.T) {
 	pc, services := newXKMSCATenantServices(t)
 	sys := tenantctx.WithSystem(context.Background())
@@ -208,5 +213,5 @@ func TestXKMSCATenant_CanonicalIssueCertificateAsSystemStaysSystemScoped(t *test
 
 	owner, err := pc.CertificateTenant(sys, leaf.SerialNumber)
 	require.NoError(t, err)
-	require.Equal(t, "", owner, "a system-issued certificate stays in the system scope")
+	require.Equal(t, tenantctx.SystemTenantID, owner, "a system-issued certificate is recorded for the system tenant")
 }

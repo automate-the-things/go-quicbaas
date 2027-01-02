@@ -45,6 +45,7 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/util/metrics"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
 // Config holds REST API server configuration.
@@ -352,7 +353,7 @@ type Server struct {
 	// sealed, setupRouter installs qrdb's canonical REST sealed-window
 	// middleware ahead of every authz gate so only allowlisted paths are
 	// reachable.
-	sealedProbe     qrdbsdk.SealedWindowProbe
+	sealedProbe     qrdbsdkserver.SealedWindowProbe
 	sealedAllowlist []string
 
 	// sealedWindowHandler is qrdb's sealed REST surface
@@ -552,9 +553,14 @@ func (s *Server) setupRouter() {
 	// OIDC provider to validate tokens against, and the allowlisted verbs
 	// mirror qrdb's pre-auth sealed surface (handlers enforce their own
 	// credentials, e.g. officer cert + nonce checks). Pass-through when the
-	// probe reports unsealed.
-	if s.sealedProbe != nil {
-		r.Use(qrdbsdk.SealedWindowMiddleware(s.sealedProbe, s.sealedAllowlist))
+	// probe reports unsealed. A listener probe marks the boot-time
+	// sealed-window listener, whose gate also serves go-qrdb's listener-only
+	// verbs (barrier status), serves the first-boot verbs while enrollment is
+	// open, and refuses every request once the barrier unseals.
+	if listener, ok := s.sealedProbe.(qrdbsdkserver.SealedWindowListenerProbe); ok {
+		r.Use(qrdbsdkserver.SealedWindowListenerMiddleware(listener, s.sealedAllowlist))
+	} else if s.sealedProbe != nil {
+		r.Use(qrdbsdkserver.SealedWindowMiddleware(s.sealedProbe, s.sealedAllowlist))
 	}
 
 	// CORS middleware (if origins configured)
@@ -627,9 +633,9 @@ func (s *Server) setupRouter() {
 
 // registerRoutes registers the full table-driven route surface onto r: the
 // /api/v1 group with the shared protected-API authorization chain and its
-// two body-limit sub-groups, plus the three qrdb-wire root mounts that
+// two body-limit sub-groups, plus the two qrdb-wire root mounts that
 // remain load-bearing for the standalone sealed-window REST listener
-// (GroupBarrierWire, GroupCeremonyWire, GroupInitWire — see the RouteGroup
+// (GroupBarrierWire, GroupCeremonyWire — see the RouteGroup
 // doc comment in routes.go). The /v1/credentials, /users, and
 // /v1/users/factors wire mounts were removed once go-qrdb's unified REST
 // server started serving those paths natively on the same listener —
@@ -713,7 +719,7 @@ func (s *Server) registerRoutes(r chi.Router) {
 	// requires both the /v1/barrier|ceremony/* wire paths and their
 	// /api/v1/barrier|init/* mirrors to be routable.
 	for _, group := range []RouteGroup{
-		GroupBarrierWire, GroupCeremonyWire, GroupInitWire,
+		GroupBarrierWire, GroupCeremonyWire,
 	} {
 		specs := byGroup[group]
 		if len(specs) == 0 {

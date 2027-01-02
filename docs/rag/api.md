@@ -11,8 +11,8 @@ language model.
 
 | Capability | SDK method | REST | gRPC and Unix socket | MCP tool | Embedded key | Permission |
 |---|---|---|---|---|---|---|
-| Query a namespace | `Query` | `POST /api/v1/rag/query` | `Query` | `quicbaas_rag_query` | `quicbaas.RAG/Query` | `rag:query` |
-| Build context from given results | `BuildContext` | `POST /api/v1/rag/context` | `BuildContext` | `quicbaas_rag_build_context` | `quicbaas.RAG/BuildContext` | `rag:query` |
+| Query a namespace | `Query` | `POST /api/v1/rag/query` | `Query` | `quicbaas_rag_v1_RAGService_Query` | `quicbaas.RAG/Query` | `rag:query` |
+| Build context from given results | `BuildContext` | `POST /api/v1/rag/context` | `BuildContext` | `quicbaas_rag_v1_RAGService_BuildContext` | `quicbaas.RAG/BuildContext` | `rag:query` |
 | List documents | `MISSING` | `GET /api/v1/rag/documents` | `MISSING` | `MISSING` | `MISSING` | `rag:list_documents` |
 | Read one document | `MISSING` | `GET /api/v1/rag/documents/{id}` | `MISSING` | `MISSING` | `MISSING` | `rag:list_documents` |
 | Delete one document | `MISSING` | `DELETE /api/v1/rag/documents/{id}` | `MISSING` | `MISSING` | `MISSING` | `rag:delete_document` |
@@ -35,7 +35,7 @@ language model.
 | `max_tokens` | 4000 | Limit of the context, estimated as words times 1.3 |
 | `min_score` | 0.7 | Lowest similarity, 0 to 1; 0 keeps every hit |
 | `template` | `markdown` | `markdown`, `json`, `xml` or `plain`; another value gives `markdown` |
-| `include_citations` | `false`; `true` over MCP | Add the list of sources |
+| `include_citations` | `false` | Add the list of sources |
 | `model` | `ollama.default_embedding_model` | Model that embeds the question |
 
 The similarity follows the metric of the namespace: `1 - distance` for cosine, the
@@ -88,8 +88,10 @@ positive integer.
 
 ## MCP tools
 
-In the MCP tools `min_score` and `include_citations` are strings, and `results`
-is a string that holds a JSON array.
+`quicbaas_rag_v1_RAGService_Query` and `quicbaas_rag_v1_RAGService_BuildContext` are derived from
+the gRPC methods: they take the fields above in protobuf JSON form, so the names
+are camelCase (`topK`, `minScore`, `includeCitations`). The index tools are
+registered by name:
 
 | Tool | Arguments | Answer |
 |---|---|---|

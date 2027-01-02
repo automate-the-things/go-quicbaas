@@ -26,11 +26,12 @@ func configPathPolicy(name, tenant string, effect iam.Effect, actions []string, 
 }
 
 // storeConfigTestRole stores the service's role, reader, in tenant where the
-// node's RBAC reads its grants, holding perms.
+// node's RBAC reads its grants, holding perms. An administrator of tenant
+// that holds perms itself creates it.
 func storeConfigTestRole(t *testing.T, node *qrdbnode.Node, tenant string, perms ...string) {
 	t.Helper()
 	roles := iam.NewQRDBRoleStorage(nodeRoleClient{rc: node.Client().Roles()})
-	require.NoError(t, roles.CreateRole(context.Background(), &iam.Role{ID: "reader", Name: "reader", TenantID: tenant, Permissions: perms}))
+	require.NoError(t, roles.CreateRole(roleWriterContext(context.Background(), tenant, perms...), &iam.Role{ID: "reader", Name: "reader", TenantID: tenant, Permissions: perms}))
 }
 
 // TestServiceConfig_AuthorizeRead_RealPDP: go-qrdb's own PDP decides the

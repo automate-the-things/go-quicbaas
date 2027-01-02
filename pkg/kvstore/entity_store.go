@@ -23,6 +23,7 @@ import (
 	"sync"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 )
 
 // FileDAO is a GenericDAO over go-qrdb's file storage engine: one file per
@@ -30,13 +31,13 @@ import (
 // temporary file and renamed into place. Close releases the engine.
 type FileDAO[E qrdbsdk.Entity] struct {
 	qrdbsdk.GenericDAO[E]
-	engine qrdbsdk.Storage
+	engine qrdbstorage.Storage
 }
 
 // OpenFileDAO opens the records of entityType kept under dir, creating dir
 // when it is absent. The entity must declare no indexes.
 func OpenFileDAO[E qrdbsdk.Entity](dir, entityType string, newEntity func() E) (*FileDAO[E], error) {
-	engine, err := qrdbsdk.NewFileStorage(dir)
+	engine, err := qrdbstorage.NewFileStorage(dir)
 	if err != nil {
 		return nil, &OpError{Op: "open", Key: dir, Cause: err}
 	}
@@ -57,7 +58,7 @@ func (d *FileDAO[E]) Close() error { return d.engine.Close() }
 // on them across the two.
 type EntityStore struct {
 	mu  sync.Mutex
-	stg qrdbsdk.Storage
+	stg qrdbstorage.Storage
 	// scanReadErr is the first value the last Scan could not read, wrapped
 	// with its key; nil when that scan read every value.
 	scanReadErr error
@@ -72,7 +73,7 @@ func (k *EntityStore) LastScanReadErr() error {
 
 // NewEntityStore wraps an open storage engine. The caller keeps ownership of
 // the engine and closes it.
-func NewEntityStore(stg qrdbsdk.Storage) *EntityStore {
+func NewEntityStore(stg qrdbstorage.Storage) *EntityStore {
 	return &EntityStore{stg: stg}
 }
 

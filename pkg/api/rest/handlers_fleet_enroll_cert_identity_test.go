@@ -17,23 +17,18 @@ package rest
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/json"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/orchestration"
@@ -50,48 +45,13 @@ import (
 // every heartbeat was refused 403.
 // =============================================================================
 
-// fleetNodeSPIFFEURI is the tenant-scoped svc SAN the fleet issuer mints
-// (pkg/service/fleet_cert_issuer.go).
-func fleetNodeSPIFFEURI(t *testing.T, tenantID, commonName string) *url.URL {
-	t.Helper()
-	u, err := url.Parse("spiffe://burnin.example.internal/tenant/" + tenantID + "/svc/" + commonName)
-	require.NoError(t, err)
-	return u
-}
-
-// agentSPIFFEPeerCert mints an agent certificate shaped like the deploy
-// service's: Organization = tenant, OU = agents, ClientAuth EKU, and the
-// tenant-scoped SPIFFE SAN go-qrdb derives the identity's tenant from.
+// agentSPIFFEPeerCert issues the fleet node certificate the deploy service
+// does, through a real go-xkms CA (issueFleetNodePeerCert): Organization =
+// certOrg, the tenant spiffeTenant as the only OU, and the SPIFFE SAN
+// spiffe://<spiffeTenant>/svc/<cn>.
 func agentSPIFFEPeerCert(t *testing.T, certOrg, spiffeTenant, commonName string) *x509.Certificate {
 	t.Helper()
-
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	require.NoError(t, err)
-
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	require.NoError(t, err)
-
-	spiffeID := fleetNodeSPIFFEURI(t, spiffeTenant, commonName)
-
-	tmpl := &x509.Certificate{
-		SerialNumber: serial,
-		Subject: pkix.Name{
-			CommonName:         commonName,
-			Organization:       []string{certOrg},
-			OrganizationalUnit: []string{certOrg},
-		},
-		NotBefore:   time.Now().Add(-time.Hour),
-		NotAfter:    time.Now().Add(24 * time.Hour),
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		URIs:        []*url.URL{spiffeID},
-	}
-	asFleetNodeCert(tmpl)
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
-	require.NoError(t, err)
-
-	cert, err := x509.ParseCertificate(der)
-	require.NoError(t, err)
-	return cert
+	return issueFleetNodePeerCert(t, spiffeTenant, certOrg, commonName)
 }
 
 // postRegister drives one POST /api/v1/fleet/enroll and returns the
@@ -121,6 +81,7 @@ func TestHandleAgentRegister_EnrollsTheCertificatePrincipal(t *testing.T) {
 	cert := agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-04")
 
 	w := f.postRegister(t, cert)
+	// 3433 open question 7
 	require.Equal(t, http.StatusCreated, w.Code, "register body: %s", w.Body.String())
 
 	ctx := context.Background()
@@ -145,6 +106,7 @@ func TestHandleAgentRegister_EnrollmentIsIdempotent(t *testing.T) {
 	f := newAgentOAuthFixture(t)
 	cert := agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-04")
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusCreated, f.postRegister(t, cert).Code)
 	require.Equal(t, http.StatusCreated, f.postRegister(t, cert).Code)
 
@@ -167,6 +129,7 @@ func TestHandleAgentRegister_RefusesACertificateThatAuthenticatesElsewhere(t *te
 	cert := agentSPIFFEPeerCert(t, agentOAuthTestTenant, "other-tenant", "agent-agent-04")
 
 	w := f.postRegister(t, cert)
+	// 3433 open question 7
 	require.Equal(t, http.StatusForbidden, w.Code, "register body: %s", w.Body.String())
 	require.Contains(t, w.Body.String(), "tenant_mismatch")
 
@@ -176,16 +139,19 @@ func TestHandleAgentRegister_RefusesACertificateThatAuthenticatesElsewhere(t *te
 }
 
 // The agent role is the SPIFFE SAN's kind (#1388, ruling 62(a)): a user's
-// certificate for the registering tenant cannot register a fleet node.
+// certificate for the registering tenant cannot register a fleet node, even
+// one the CA recorded. It names no service principal, so it is refused before
+// the request is read, as invalid_client.
 func TestHandleAgentRegister_RefusesAUserKindCertificate(t *testing.T) {
 	f := newAgentOAuthFixture(t)
 
-	cert := agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-05")
-	cert.URIs[0].Path = "/tenant/" + agentOAuthTestTenant + "/user/agent-agent-05"
+	cert := caSignedFleetNodeCertOfKind(t, agentOAuthTestTenant,
+		xkmssdk.TrustedCASubject{CommonName: "agent-agent-05", Organization: agentOAuthTestTenant}, qrdbsdk.SpiffeKindUser)
+	recordTestFleetNodeCert(agentOAuthTestTenant, cert)
 
 	w := f.postRegister(t, cert)
-	require.Equal(t, http.StatusForbidden, w.Code, "register body: %s", w.Body.String())
-	require.Contains(t, w.Body.String(), `kind \"user\"`)
+	require.Equal(t, http.StatusUnauthorized, w.Code, "register body: %s", w.Body.String())
+	require.Contains(t, w.Body.String(), "not a fleet node certificate")
 
 	users, err := f.identity.ListUsers(context.Background(), agentOAuthTestTenant, iam.ListOptions{})
 	require.NoError(t, err)
@@ -197,7 +163,10 @@ func TestHandleAgentRegister_RefusesAUserKindCertificate(t *testing.T) {
 func TestHandleAgentRegister_RefusesTheOldAgentsOU(t *testing.T) {
 	f := newAgentOAuthFixture(t)
 
-	cert := agentSPIFFEPeerCert(t, "agents", agentOAuthTestTenant, "agent-agent-06")
+	cert := agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-06")
+	// The CA stamps the tenant as the OU whatever the request asks for, so
+	// the old stamp is put on the parsed certificate the handler reads.
+	cert.Subject.OrganizationalUnit = []string{"agents"}
 
 	w := f.postRegister(t, cert)
 	require.Equal(t, http.StatusForbidden, w.Code, "register body: %s", w.Body.String())
@@ -206,7 +175,9 @@ func TestHandleAgentRegister_RefusesTheOldAgentsOU(t *testing.T) {
 
 // TestHandleAgentRegister_RefusesACertificateWithoutASPIFFESAN pins that a
 // certificate with no tenant SPIFFE SAN authenticates into no tenant and is
-// refused. On BASE this registered with 201 and only logged a warning.
+// refused. On BASE this registered with 201 and only logged a warning. With
+// no svc SAN it names no service principal, so, like a user-kind
+// certificate, it is refused before the request is read, as invalid_client.
 func TestHandleAgentRegister_RefusesACertificateWithoutASPIFFESAN(t *testing.T) {
 	f := newAgentOAuthFixture(t)
 
@@ -214,9 +185,9 @@ func TestHandleAgentRegister_RefusesACertificateWithoutASPIFFESAN(t *testing.T) 
 	cert.URIs = nil
 
 	w := f.postRegister(t, cert)
-	require.Equal(t, http.StatusForbidden, w.Code, "register body: %s", w.Body.String())
-	require.Contains(t, w.Body.String(), "tenant_mismatch")
-	require.Contains(t, w.Body.String(), "SPIFFE SAN")
+	require.Equal(t, http.StatusUnauthorized, w.Code, "register body: %s", w.Body.String())
+	require.Contains(t, w.Body.String(), "invalid_client")
+	require.Contains(t, w.Body.String(), "not a fleet node certificate")
 
 	users, err := f.identity.ListUsers(context.Background(), agentOAuthTestTenant, iam.ListOptions{})
 	require.NoError(t, err)
@@ -234,6 +205,7 @@ func TestHandleAgentRegister_FailsClosedWithoutAnIdentityStore(t *testing.T) {
 	service.identityStore = nil
 
 	w := f.postRegister(t, agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-04"))
+	// 3433 open question 7
 	require.Equal(t, http.StatusInternalServerError, w.Code)
 	require.Contains(t, w.Body.String(), "identity store")
 }
@@ -245,6 +217,7 @@ func TestHandleAgentRegister_FailsClosedWithoutAnIdentityStore(t *testing.T) {
 func TestHandleAgentRegister_EnrollsOnlyTheCertificateItWasGiven(t *testing.T) {
 	f := newAgentOAuthFixture(t)
 
+	// 3433 open question 7
 	require.Equal(t, http.StatusCreated,
 		f.postRegister(t, agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-04")).Code)
 
@@ -257,6 +230,7 @@ func TestHandleAgentRegister_EnrollsOnlyTheCertificateItWasGiven(t *testing.T) {
 // tenantCapturingRegistrar records the tenant bound to the context the
 // register handler publishes under, plus the record's own tenant.
 type tenantCapturingRegistrar struct {
+	fleetNodeCertRecords
 	contextTenant string
 	recordTenant  string
 }
@@ -285,6 +259,7 @@ func TestHandleAgentRegister_PublishesUnderAContextWithNoTenant(t *testing.T) {
 	f.server.SetFleetRegistrar(registrar)
 
 	w := f.postRegister(t, agentSPIFFEPeerCert(t, agentOAuthTestTenant, agentOAuthTestTenant, "agent-agent-04"))
+	// 3433 open question 7
 	require.Equal(t, http.StatusCreated, w.Code, "register body: %s", w.Body.String())
 
 	require.Empty(t, registrar.contextTenant,

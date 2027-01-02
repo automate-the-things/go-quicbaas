@@ -54,20 +54,11 @@ TLS-only.
 
 ### Initialize and unseal the barrier
 
-Choose a 3-of-5 Shamir split with `quicbaasd init`, before the first start. The
-`barrier init-shamir` verb was removed (#1830); see
-[the Shamir flow](../bootstrap/cli.md#shamir-the-ceremony-flow).
+The init ceremony brings the barrier up 3-of-5, with one `--so` per officer:
 
 ```bash
-quicbaasd init --barrier-strategy shamir --shares 5 --threshold 3 \
-  --so-pin "<SO PIN>" --user-pin "<user PIN>"
-```
-
-Then start the node and run the ceremony, in which each officer claims a
-share. Unseal with a quorum of the shares:
-
-```bash
-quicbaas barrier unseal-shares --share "<share 1>" --share "<share 2>" --share "<share 3>"
+quicbaas init initialize --threshold 3 --so alice:alice.csr --so bob:bob.csr \
+    --so carol:carol.csr --so dave:dave.csr --so erin:erin.csr
 quicbaas barrier status
 ```
 

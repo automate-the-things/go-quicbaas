@@ -7,14 +7,14 @@
 
 | Capability | REST and QUIC | gRPC and Unix | MCP | Permission |
 |---|---|---|---|---|
-| Get one | `GET /api/v1/parameters/{path}` | `GetParameter` | `quicbaas_parameter_get` | `parameters:read` |
-| Set one | `PUT /api/v1/parameters/{path}` | `SetParameter` | `quicbaas_parameter_set` | `parameters:write` |
-| Delete one | `DELETE /api/v1/parameters/{path}` | `DeleteParameter` | `quicbaas_parameter_delete` | `parameters:delete` |
-| List by prefix | `GET /api/v1/parameters/` | `ListParameters` | `quicbaas_parameter_list` | `parameters:list` |
-| Get many | `POST /api/v1/parameters/batch/get` | `GetParameters` | `quicbaas_parameter_batch_get` | `parameters:read` |
-| Set many | `POST /api/v1/parameters/batch/set` | `SetParameters` | `quicbaas_parameter_batch_set` | `parameters:write` |
-| Delete many | `POST /api/v1/parameters/batch/delete` | `DeleteParameters` | `quicbaas_parameter_batch_delete` | `parameters:delete` |
-| Search by tags | `POST /api/v1/parameters/search` | `SearchByTags` | `quicbaas_parameter_search` | `parameters:search` |
+| Get one | `GET /api/v1/parameters/{path}` | `GetParameter` | `quicbaas_parameterstore_v1_ParameterStore_GetParameter` | `parameters:read` |
+| Set one | `PUT /api/v1/parameters/{path}` | `SetParameter` | `quicbaas_parameterstore_v1_ParameterStore_SetParameter` | `parameters:write` |
+| Delete one | `DELETE /api/v1/parameters/{path}` | `DeleteParameter` | `quicbaas_parameterstore_v1_ParameterStore_DeleteParameter` | `parameters:delete` |
+| List by prefix | `GET /api/v1/parameters/` | `ListParameters` | `quicbaas_parameterstore_v1_ParameterStore_ListParameters` | `parameters:list` |
+| Get many | `POST /api/v1/parameters/batch/get` | `GetParameters` | `quicbaas_parameterstore_v1_ParameterStore_GetParameters` | `parameters:read` |
+| Set many | `POST /api/v1/parameters/batch/set` | `SetParameters` | `quicbaas_parameterstore_v1_ParameterStore_SetParameters` | `parameters:write` |
+| Delete many | `POST /api/v1/parameters/batch/delete` | `DeleteParameters` | `quicbaas_parameterstore_v1_ParameterStore_DeleteParameters` | `parameters:delete` |
+| Search by tags | `POST /api/v1/parameters/search` | `SearchByTags` | `quicbaas_parameterstore_v1_ParameterStore_SearchByTags` | `parameters:search` |
 
 The gRPC service is `quicbaas.parameterstore.v1.ParameterStore`. QUIC carries
 the REST routes over HTTP/3, and the Unix socket carries the gRPC service.
@@ -162,9 +162,8 @@ A partly stored `batch/set`:
 
 ## MCP
 
-- Every argument is a string. `tags`, `paths` and `parameters` are JSON encoded
-  in a string.
-- `value` is stored as the text that was sent. It is not base64-decoded.
-- `quicbaas_parameter_list` requires `prefix`.
-- `overwrite` and `recursive` default to true, `limit` to 100 with no
-  maximum.
+The node derives one MCP tool from each `quicbaas.parameterstore.v1.ParameterStore`
+method. A tool's arguments are the method's request message in protobuf JSON
+form (`path`, `withDecryption`, ...; a value is base64, as `bytes` is in
+protobuf JSON), its result is the response message in the same form, and it
+takes the method's permission, as the method does on gRPC.

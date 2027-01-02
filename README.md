@@ -389,7 +389,7 @@ authorized caller. Examples:
 {"tool": "qrdb_put", "arguments": {"entityType": "users", "id": 1, "data": "eyJuYW1lIjoiQWxpY2UifQ==", "expectedVersion": 1}}
 {"tool": "qrdb_get", "arguments": {"entityType": "users", "id": 1}}
 {"tool": "quicbaas_vector_search", "arguments": {"namespace": "docs", "vector": [0.1, 0.2, 0.3], "k": 10}}
-{"tool": "quicbaas_rag_query", "arguments": {"query": "What is QuicBaaS?", "namespace": "docs", "top_k": 5}}
+{"tool": "quicbaas_rag_v1_RAGService_Query", "arguments": {"query": "What is QuicBaaS?", "namespace": "docs", "topK": 5}}
 ```
 
 `data` is base64. A put with a stale `expectedVersion` is refused and changes

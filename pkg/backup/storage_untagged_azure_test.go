@@ -16,8 +16,6 @@
 package backup
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -28,20 +26,14 @@ import (
 // not as an unknown backend name: the name is valid, only the provider is
 // missing.
 func TestNewStorageBackend_UntaggedAzureNotCompiled(t *testing.T) {
-	// An account key generated for this run: the untagged build refuses the
-	// backend before it reads the key, so its value does not matter.
-	keyBytes := make([]byte, 64)
-	_, err := rand.Read(keyBytes)
-	require.NoError(t, err)
-	accountKey := base64.StdEncoding.EncodeToString(keyBytes)
-
+	// No account key: go-objstore refuses a credential written inline, and
+	// the untagged build refuses the backend before it would read one.
 	backend, err := NewStorageBackend(&Config{
 		StorageBackend: "azure",
 		StorageConfig: map[string]string{
 			"endpoint":     "http://127.0.0.1:1/devstoreaccount1",
 			"container":    "backups",
 			"account_name": "devstoreaccount1",
-			"account_key":  accountKey,
 			"use_emulator": "true",
 		},
 	})

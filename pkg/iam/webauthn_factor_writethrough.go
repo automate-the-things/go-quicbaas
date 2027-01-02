@@ -686,7 +686,8 @@ func (s *webAuthnFactorWriteThrough) Save(ctx context.Context, cred *xkmswebauth
 
 // registrantHoldsFactor reports whether the registrant's own fido2 factors
 // hold the credential, compared in the stored form webAuthnFactorCredential
-// derives. A revoked factor does not count: the factor store keeps its
+// derives (the raw credential id).
+// A revoked factor does not count: the factor store keeps its
 // credential index, so it answers "already enrolled" for a credential the
 // registrant no longer holds. A listing that fails, or answers with no result, reports false
 // with the cause, so the caller fails closed: absence of the registrant's
@@ -994,8 +995,8 @@ func (s *webAuthnFactorWriteThrough) revokeFactor(ctx context.Context, cred *xkm
 }
 
 // enrollFactor writes the fido2 auth factor the login resolver reads. The
-// stored Credential and the login lookup key are both the base64url text of
-// the credential ID (webAuthnCredentialLookupKey).
+// stored Credential and the login lookup key are both the raw credential ID
+// (webAuthnFactorCredential).
 func (s *webAuthnFactorWriteThrough) enrollFactor(
 	ctx context.Context,
 	userID uint64,
@@ -1136,11 +1137,13 @@ func isFactorAlreadyEnrolled(err error) bool {
 var errNoCredentialInLookup = errors.New("credential store answered the lookup with no credential and no error")
 
 // webAuthnFactorCredential is the credential blob a fido2 factor is enrolled
-// with for a WebAuthn credential id — the bytes qrdb's fido2 lookup index is
-// keyed on. Enrollment and the ownership check both derive it here, so they
-// cannot compare different encodings.
+// with for a WebAuthn credential id: the raw id, which is what qrdb's fido2
+// lookup index is keyed on and what go-xkms's WebAuthn factor verifier
+// compares with the credential go-webauthn verified. Enrollment, the
+// ownership check and revocation all derive it here, so they cannot compare
+// different encodings.
 func webAuthnFactorCredential(credentialID []byte) []byte {
-	return []byte(webAuthnCredentialLookupKey(credentialID))
+	return bytes.Clone(credentialID)
 }
 
 // errNoFactorListing is the cause recorded when the factor store answers a

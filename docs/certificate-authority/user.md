@@ -28,11 +28,11 @@ transports.
 | Task | Permission |
 |---|---|
 | Read the CA certificate or bundle, list certificates | `certs:read` |
-| Issue a certificate | `certs:generate` |
-| Revoke a certificate | `certs:generate` over REST and QUIC; `certs:revoke` over gRPC, Unix and MCP |
+| Issue a certificate | `certs:issue` |
+| Revoke a certificate | `certs:issue` over REST and QUIC; `certs:revoke` over gRPC, Unix and MCP |
 | Use the `acme` verbs | `acme:write` |
 | Read the cross-signed roots | `trust:read` over REST and QUIC; `certs:read` over gRPC, Unix and MCP |
-| Publish DANE records, import CAs | `trust:write`; `certs:generate` over MCP |
+| Publish DANE records, import CAs | `trust:write`; `certs:issue` over MCP |
 
 Every flag is in [cli.md](cli.md).
 

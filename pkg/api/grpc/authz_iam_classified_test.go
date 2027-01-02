@@ -80,6 +80,20 @@ func TestIAMServiceRefusedMethodsExistAndHaveReasons(t *testing.T) {
 	}
 }
 
+// TestIAMServiceRefusedMethodsAreRefusedByRequestFieldPermissions pins that
+// the unified server's module, which reads RequestFieldPermissions after the
+// method's declared grant passed, refuses every refused method, whatever the
+// request.
+func TestIAMServiceRefusedMethodsAreRefusedByRequestFieldPermissions(t *testing.T) {
+	for method := range iamServiceRefusedMethods {
+		perms, ok, err := RequestFieldPermissions(method, nil)
+		assert.True(t, ok, "%s must be decided by RequestFieldPermissions", method)
+		assert.Empty(t, perms, "%s must demand no further permission", method)
+		var unmapped *UnmappedMethodError
+		assert.ErrorAs(t, err, &unmapped, "%s must be refused", method)
+	}
+}
+
 // TestIAMServiceRefusedMethodsAreDeniedUnmapped pins that every refused
 // iam.proto method carries no grant and is not public, so the default-deny
 // gate refuses it.

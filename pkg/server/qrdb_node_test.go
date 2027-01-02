@@ -49,6 +49,7 @@ func TestBuildQRDBConfig_MemoryBackend(t *testing.T) {
 	assert.Equal(t, "", qcfg.Raft.DataDir, "no DataDir when storage is memory")
 	require.Len(t, qcfg.Databases, 1)
 	assert.Equal(t, "memory", qcfg.Databases[0].Backend)
+	assert.Equal(t, "memory", qcfg.Storage.Backend, "the node store is in memory too, not qrdb's pebble default")
 	assert.Equal(t, "passphrase", qcfg.Seal.Strategy, "default strategy is passphrase")
 	assert.False(t, qcfg.Seal.Enabled, "seal disabled when quicbaas seal is disabled")
 }
@@ -64,6 +65,7 @@ func TestBuildQRDBConfig_PebbleBackend(t *testing.T) {
 	assert.Equal(t, "/tmp/qrdb-test-data", qcfg.Raft.DataDir)
 	require.Len(t, qcfg.Databases, 1)
 	assert.Equal(t, "pebble", qcfg.Databases[0].Backend)
+	assert.Equal(t, "pebble", qcfg.Storage.Backend)
 }
 
 func TestBuildQRDBConfig_FileBackend(t *testing.T) {
@@ -76,6 +78,7 @@ func TestBuildQRDBConfig_FileBackend(t *testing.T) {
 	require.NotNil(t, qcfg)
 	require.Len(t, qcfg.Databases, 1)
 	assert.Equal(t, "file", qcfg.Databases[0].Backend)
+	assert.Equal(t, "file", qcfg.Storage.Backend)
 }
 
 func TestBuildQRDBConfig_UnknownBackendDefaultsToMemory(t *testing.T) {
@@ -87,6 +90,7 @@ func TestBuildQRDBConfig_UnknownBackendDefaultsToMemory(t *testing.T) {
 	require.NotNil(t, qcfg)
 	require.Len(t, qcfg.Databases, 1)
 	assert.Equal(t, "memory", qcfg.Databases[0].Backend, "unknown backend falls back to memory")
+	assert.Equal(t, "memory", qcfg.Storage.Backend, "unknown backend falls back to memory")
 }
 
 func TestBuildQRDBConfig_SealEnabled(t *testing.T) {
@@ -129,7 +133,7 @@ func TestBuildQRDBConfig_DataDirFallbackToBarrierDir(t *testing.T) {
 
 // TestBuildQRDBConfig_SPIFFETrustDomainReachesNode covers #125: the trust
 // domain an SDK consumer sets on iam.spiffe_trust_domain must reach the
-// embedded node's auth.spiffe_trust_domain in both modes, so the node's mTLS
+// embedded node's cluster trust domain in both modes, so the node's mTLS
 // authenticator pins the same domain the first-boot admin certificate carries.
 func TestBuildQRDBConfig_SPIFFETrustDomainReachesNode(t *testing.T) {
 	for _, clusterMode := range []bool{false, true} {
@@ -138,7 +142,7 @@ func TestBuildQRDBConfig_SPIFFETrustDomainReachesNode(t *testing.T) {
 
 		qcfg := mustBuildQRDBConfig(t, cfg, clusterMode)
 
-		assert.Equal(t, testTrustDomain, qcfg.Auth.SPIFFETrustDomain,
+		assert.Equal(t, testTrustDomain, qcfg.Auth.ClusterTrustDomain,
 			"clusterMode=%v: the node must pin the configured trust domain", clusterMode)
 	}
 }
@@ -149,7 +153,7 @@ func TestBuildQRDBConfig_SPIFFETrustDomainReachesNode(t *testing.T) {
 func TestBuildQRDBConfig_SPIFFETrustDomainUnsetLeavesNodeUnpinned(t *testing.T) {
 	qcfg := mustBuildQRDBConfig(t, &config.Config{}, false)
 
-	assert.Empty(t, qcfg.Auth.SPIFFETrustDomain)
+	assert.Empty(t, qcfg.Auth.ClusterTrustDomain)
 }
 
 // TestBuildQRDBConfig_NoNativeQUICListener pins that the embedded node never

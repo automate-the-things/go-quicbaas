@@ -125,7 +125,7 @@ func TestTPMPolicy_QUIC_UpdateReachesGoXKMSRoute(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			result, err := tr.Request(ctx, "quicbaas.TPMPolicy", "TPMPolicyUpdate",
-				&xkmstransport.TPMPolicyRequest{TenantID: "tenant-a", Name: "policy-a"})
+				&xkmstransport.TPMPolicyUpdateRequest{TenantID: "tenant-a", Name: "policy-a", Branch: "next", ReferenceValues: []byte("corim")})
 
 			mu.Lock()
 			sent := append([]seenRequest(nil), requests...)
@@ -137,12 +137,12 @@ func TestTPMPolicy_QUIC_UpdateReachesGoXKMSRoute(t *testing.T) {
 			if sent[0].readErr != nil {
 				t.Fatalf("read request body: %v", sent[0].readErr)
 			}
-			var body xkmstransport.TPMPolicyRequest
+			var body xkmstransport.TPMPolicyUpdateRequest
 			if err := json.Unmarshal(sent[0].body, &body); err != nil {
 				t.Fatalf("decode request body %q: %v", sent[0].body, err)
 			}
-			if body.TenantID != "tenant-a" || body.Name != "policy-a" {
-				t.Fatalf("server got request %+v, want tenant-a and policy-a", body)
+			if body.TenantID != "tenant-a" || body.Name != "policy-a" || body.Branch != "next" || string(body.ReferenceValues) != "corim" {
+				t.Fatalf("server got request %+v, want tenant-a, policy-a and branch next from corim", body)
 			}
 
 			if tt.wantErr {

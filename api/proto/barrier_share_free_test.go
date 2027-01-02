@@ -32,7 +32,6 @@ func TestBarrierShareFreeResponses_DeclareNoShareMaterial(t *testing.T) {
 		msg      gproto.Message
 		reserved protoreflect.Name
 	}{
-		{&BarrierShamirInitializeResponse{}, "shares"},
 		{&BarrierRecoveryKeysResponse{}, "keys"},
 	} {
 		md := tc.msg.ProtoReflect().Descriptor()

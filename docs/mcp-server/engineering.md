@@ -9,16 +9,16 @@
 Server side, in `pkg/api/mcp/`:
 
 ```go
-func (r *ToolRegistry) registerSchedulerTools() {
+func (r *ToolRegistry) registerFleetAdminTools() {
 	r.addTool(ToolDefinition{
-		Name:        "quicbaas_scheduler_create_job",
-		Description: "Create a new scheduled job with scheduling parameters, handlers, and optional payload",
+		Name:        "quicbaas_fleet_disable",
+		Description: "Administratively disable a fleet node globally. ...",
 		InputSchema: map[string]interface{}{
 			"type": "object",
 			"properties": map[string]interface{}{
-				"name": map[string]interface{}{
+				"node_id": map[string]interface{}{
 					"type":        "string",
-					"description": "Human-readable job name",
+					"description": "Fleet node ID to disable",
 				},
 				// ...
 			},
@@ -27,8 +27,8 @@ func (r *ToolRegistry) registerSchedulerTools() {
 }
 ```
 
-This is the shape of `registerSchedulerTools` in
-`pkg/api/mcp/scheduler_tools.go`. All three fields matter:
+This is the shape of `registerFleetAdminTools` in
+`pkg/api/mcp/fleet_admin_tools.go`. All three fields matter:
 
 - **`Name`** must match what `ToolName` in `sdk/go/transport/mcp` emits for
   the service and method the SDK dispatches. Otherwise the call reaches a tool
@@ -50,7 +50,7 @@ fails on a tool that is neither mapped, public nor listed there.
 | Tag set | What is built |
 |---------|---------------|
 | `mcp` | The registry and its tools |
-| `mcp && rag` | Adds the five `quicbaas_rag_*` tools |
+| `mcp && rag` | Adds the three `quicbaas_rag_index_*` tools |
 | `mcp && !rag` | Stubs that register no RAG tools |
 | `!mcp` | A stub package with no tools |
 

@@ -382,7 +382,7 @@ func TestServer_StartUnixSocketListener_TT_MkdirFailure(t *testing.T) {
 // a listener startGRPCServer no longer owns.
 func TestServer_StartGRPCServer_TT_NoUnixSocketConfigured_Succeeds(t *testing.T) {
 	saveAndRestoreSeams(t)
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Server.Embedded = false
 	srv.config.Server.Unix.Socket = ""
 	srv.config.Server.GRPC.Enabled = false

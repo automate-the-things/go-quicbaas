@@ -26,7 +26,7 @@ import (
 
 	"github.com/jeremyhahn/go-qrdb/pkg/api/grpc/proto/qrdbv1"
 	qrdbservice "github.com/jeremyhahn/go-qrdb/pkg/service"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	ggrpc "google.golang.org/grpc"
@@ -49,7 +49,7 @@ func TestQRDBRAG_UnixSocketReachesNodeServicer(t *testing.T) {
 	rec := &recordingRAGServicer{RAGServicer: srv.qrdbRAGSvc}
 	srv.qrdbRAGSvc = rec
 	node := ggrpc.NewServer()
-	qrdbsdk.RegisterGRPCService(node, nil, nil, srv.buildQRDBRegisterOptions()...)
+	qrdbsdkserver.RegisterGRPCService(node, nil, nil, srv.buildQRDBRegisterOptions()...)
 
 	dir, err := os.MkdirTemp("/tmp", "qbrag")
 	require.NoError(t, err)

@@ -36,7 +36,7 @@ func TestStartOrchestration_RunsNoContainersOfItsOwn(t *testing.T) {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	saveAndRestoreSeams(t)
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Server.Embedded = true
 	srv.config.Orchestration.Enabled = true
 	require.NoError(t, srv.initStandaloneQRDBNode())

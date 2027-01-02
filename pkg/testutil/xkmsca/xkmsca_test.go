@@ -47,8 +47,9 @@ func TestNewReturnsAnInitializedSigningCA(t *testing.T) {
 	}
 
 	issued, err := ca.IssueCertificate(context.Background(), &xkmssdk.TrustedCACertificateRequest{
-		Subject: xkmssdk.TrustedCASubject{CommonName: "leaf.example.test"},
-		Valid:   30,
+		TenantID: testTenantID,
+		Subject:  xkmssdk.TrustedCASubject{CommonName: "leaf.example.test"},
+		Valid:    30,
 	})
 	if err != nil {
 		t.Fatalf("IssueCertificate against a New CA: %v", err)
@@ -83,8 +84,9 @@ func TestNewUninitializedRefusesIssuance(t *testing.T) {
 		t.Fatal("NewUninitialized returned an initialized CA")
 	}
 	if _, err := ca.IssueCertificate(context.Background(), &xkmssdk.TrustedCACertificateRequest{
-		Subject: xkmssdk.TrustedCASubject{CommonName: "leaf.example.test"},
-		Valid:   30,
+		TenantID: testTenantID,
+		Subject:  xkmssdk.TrustedCASubject{CommonName: "leaf.example.test"},
+		Valid:    30,
 	}); err == nil {
 		t.Fatal("an uninitialized CA issued a certificate")
 	}
@@ -104,8 +106,9 @@ func TestNewUninitializedBecomesUsableAfterInit(t *testing.T) {
 		t.Fatal("the CA is still uninitialized after Init")
 	}
 	if _, err := ca.IssueCertificate(context.Background(), &xkmssdk.TrustedCACertificateRequest{
-		Subject: xkmssdk.TrustedCASubject{CommonName: "leaf.example.test"},
-		Valid:   30,
+		TenantID: testTenantID,
+		Subject:  xkmssdk.TrustedCASubject{CommonName: "leaf.example.test"},
+		Valid:    30,
 	}); err != nil {
 		t.Fatalf("IssueCertificate after Init: %v", err)
 	}
@@ -122,8 +125,9 @@ func TestIssueCertificateNeverExportsThePrivateKey(t *testing.T) {
 	ca := New(t, "xkmsca Custody Root CA")
 
 	issued, err := ca.IssueCertificate(context.Background(), &xkmssdk.TrustedCACertificateRequest{
-		Subject: xkmssdk.TrustedCASubject{CommonName: "custody.example.test"},
-		Valid:   30,
+		TenantID: testTenantID,
+		Subject:  xkmssdk.TrustedCASubject{CommonName: "custody.example.test"},
+		Valid:    30,
 	})
 	if err != nil {
 		t.Fatalf("IssueCertificate: %v", err)

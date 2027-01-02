@@ -44,7 +44,7 @@ the re-export of the go-xkms services replaces it ([SPEC](../SPEC.md) rows
 
 ## Trust boundaries
 
-- **`certs:read` and `certs:generate` are separate.** A service that reads the
+- **`certs:read` and `certs:issue` are separate.** A service that reads the
   CA bundle to verify its peers cannot mint identities.
 - **A sealed server does not issue.** The certificate routes are not among
   those a sealed server answers ([`../barrier/`](../barrier/architecture.md)).

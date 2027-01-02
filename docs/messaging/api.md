@@ -10,19 +10,19 @@ listener: see [the multi-protocol API](../multiprotocol-api/architecture.md).
 
 | Capability | REST | gRPC and Unix socket | MCP | SDK (`Async().Messaging()`) | Permission |
 |------------|------|----------------------|-----|------------------------------|------------|
-| Create a channel | `POST /channels` | `CreateChannel` | `quicbaas_msg_create_channel` | `CreateChannel` | `messaging:channel_create` |
-| List channels | `GET /channels` | `ListChannels` | `quicbaas_msg_list_channels` | `ListChannels` | `messaging:channel_list` |
-| Read a channel | `GET /channels/{name}` | `GetChannel` | `quicbaas_msg_get_channel` | `GetChannel` | `messaging:channel_read` |
-| Delete a channel | `DELETE /channels/{name}` | `DeleteChannel` | `quicbaas_msg_delete_channel` | `DeleteChannel` | `messaging:channel_delete` |
-| Publish | `POST /publish/{channel}` | `Publish` | `quicbaas_msg_publish` | `Publish` | `messaging:publish` |
-| Publish a delta | `POST /publish-delta/{channel}` | `PublishDelta` | `quicbaas_msg_publish_delta` | `PublishDelta` | `messaging:publish` |
-| Subscribe | `POST /subscribe` | `Subscribe` | `quicbaas_msg_subscribe` | `Subscribe` | `messaging:subscribe` |
-| Unsubscribe | `DELETE /subscribe/{id}` | `Unsubscribe` | `quicbaas_msg_unsubscribe` | `Unsubscribe` | `messaging:unsubscribe` |
-| Watch a key prefix | `POST /watch` | `WatchChannel` | `quicbaas_msg_watch_channel` | `WatchChannel` | `messaging:watch` |
+| Create a channel | `POST /channels` | `CreateChannel` | `quicbaas_messaging_v1_MessagingService_CreateChannel` | `CreateChannel` | `messaging:channel_create` |
+| List channels | `GET /channels` | `ListChannels` | `quicbaas_messaging_v1_MessagingService_ListChannels` | `ListChannels` | `messaging:channel_list` |
+| Read a channel | `GET /channels/{name}` | `GetChannel` | `quicbaas_messaging_v1_MessagingService_GetChannel` | `GetChannel` | `messaging:channel_read` |
+| Delete a channel | `DELETE /channels/{name}` | `DeleteChannel` | `quicbaas_messaging_v1_MessagingService_DeleteChannel` | `DeleteChannel` | `messaging:channel_delete` |
+| Publish | `POST /publish/{channel}` | `Publish` | `quicbaas_messaging_v1_MessagingService_Publish` | `Publish` | `messaging:publish` |
+| Publish a delta | `POST /publish-delta/{channel}` | `PublishDelta` | `quicbaas_messaging_v1_MessagingService_PublishDelta` | `PublishDelta` | `messaging:publish` |
+| Subscribe | `POST /subscribe` | `Subscribe` | `quicbaas_messaging_v1_MessagingService_Subscribe` | `Subscribe` | `messaging:subscribe` |
+| Unsubscribe | `DELETE /subscribe/{id}` | `Unsubscribe` | `quicbaas_messaging_v1_MessagingService_Unsubscribe` | `Unsubscribe` | `messaging:unsubscribe` |
+| Watch a key prefix | `POST /watch` | `WatchChannel` | `quicbaas_messaging_v1_MessagingService_WatchChannel` | `WatchChannel` | `messaging:watch` |
 | Receive messages | `MISSING` | `StreamNotifications` | `MISSING` | `MISSING` | `messaging:watch` |
-| Service counters | `GET /stats` | `GetStats` | `quicbaas_msg_stats` | `GetStats` | `messaging:stats` |
-| Channel counters | `GET /stats/{channel}` | `GetChannelStats` | `quicbaas_msg_channel_stats` | `GetChannelStats` | `messaging:stats` |
-| Duplicate counters | `GET /dedup/stats/{channel}` | `GetDedupStats` | `quicbaas_msg_dedup_stats` | `GetDedupStats` | `messaging:stats` |
+| Service counters | `GET /stats` | `GetStats` | `quicbaas_messaging_v1_MessagingService_GetStats` | `GetStats` | `messaging:stats` |
+| Channel counters | `GET /stats/{channel}` | `GetChannelStats` | `quicbaas_messaging_v1_MessagingService_GetChannelStats` | `GetChannelStats` | `messaging:stats` |
+| Duplicate counters | `GET /dedup/stats/{channel}` | `GetDedupStats` | `quicbaas_messaging_v1_MessagingService_GetDedupStats` | `GetDedupStats` | `messaging:stats` |
 
 The SDK column covers the embedded transport too.
 

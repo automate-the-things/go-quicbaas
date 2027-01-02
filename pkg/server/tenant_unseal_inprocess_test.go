@@ -31,16 +31,16 @@ import (
 )
 
 // subjectRecordingBarrier is a barrier facade that records the subject each
-// unseal-share is called with.
+// unseal is called with.
 type subjectRecordingBarrier struct {
 	service.TenantBarrierServicer
 	subjects []interfaces.Subject
 }
 
-func (b *subjectRecordingBarrier) TenantBarrierUnsealShare(ctx context.Context, tenantID, _ string) (*qrdbtransport.TenantBarrierUnsealProgress, error) {
+func (b *subjectRecordingBarrier) TenantBarrierUnseal(ctx context.Context, _ string, _ []byte) error {
 	subject, _ := auth.SubjectFromContext(ctx)
 	b.subjects = append(b.subjects, subject)
-	return &qrdbtransport.TenantBarrierUnsealProgress{TenantID: tenantID, Complete: true}, nil
+	return nil
 }
 
 // An in-process caller with no principal of its own unseals the tenant it
@@ -73,9 +73,9 @@ func TestHookedTenantServicer_InProcessCallerActsForTheTenantItNames(t *testing.
 	require.Empty(t, raw.recorded())
 }
 
-// The in-process view binds its principal for unseal-share too, never
-// replaces a verified identity, and leaves the router's own calls alone.
-func TestHookedTenantServicer_InProcessUnsealShareBindsThePrincipal(t *testing.T) {
+// The in-process view binds its principal for the unseal, never replaces a
+// verified identity, and leaves the router's own calls alone.
+func TestHookedTenantServicer_InProcessUnsealBindsThePrincipal(t *testing.T) {
 	barrier := &subjectRecordingBarrier{}
 	raw := &fakeNodeTenantServicer{t: t}
 	router := newTenantUnsealRouter(
@@ -85,17 +85,14 @@ func TestHookedTenantServicer_InProcessUnsealShareBindsThePrincipal(t *testing.T
 	embedded := hookedTenantServicer(raw, router)
 	require.NotNil(t, embedded)
 	acme := tenantctx.WithTenant(context.Background(), "acme")
+	key := []byte("key")
 
-	progress, err := embedded.TenantBarrierUnsealShare(acme, "acme", "share")
-	require.NoError(t, err)
-	require.True(t, progress.Complete)
+	require.NoError(t, embedded.TenantBarrierUnseal(acme, "acme", key))
 
 	verified := qrdbsdk.WithIdentity(acme, &qrdbsdk.Identity{Subject: "admin", TenantID: "other"})
-	_, err = embedded.TenantBarrierUnsealShare(verified, "acme", "share")
-	require.NoError(t, err)
+	require.NoError(t, embedded.TenantBarrierUnseal(verified, "acme", key))
 
-	_, err = router.TenantBarrierUnsealShare(acme, "acme", "share")
-	require.NoError(t, err)
+	require.NoError(t, router.TenantBarrierUnseal(acme, "acme", key))
 
 	require.Len(t, barrier.subjects, 3)
 	require.Equal(t, interfaces.Subject{

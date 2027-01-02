@@ -11,6 +11,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/xkms/secure"
 )
 
 // QRDBCredentialClient is go-qrdb's CredentialClient served over this
@@ -116,9 +117,10 @@ func (c *QRDBCredentialClient) CredentialRotate(ctx context.Context, req *qrdbtr
 	return &resp, nil
 }
 
-// CredentialRetrieveVersion calls qrdb_credential_retrieve_version. Version
-// 0 is the current version.
-func (c *QRDBCredentialClient) CredentialRetrieveVersion(ctx context.Context, req *qrdbtransport.CredentialRetrieveVersionRequest) (*qrdbtransport.CredentialRetrieveVersionResponse, error) {
+// CredentialRetrieveVersionBuffer calls qrdb_credential_retrieve_version and
+// decodes the version's value straight into protected memory. Version 0 is
+// the current version. The caller owns the buffer and must Destroy it.
+func (c *QRDBCredentialClient) CredentialRetrieveVersionBuffer(ctx context.Context, req *qrdbtransport.CredentialRetrieveVersionRequest) (*secure.Buffer, error) {
 	if req == nil {
 		return nil, refuseNilQRDBCredentialRequest("CredentialRetrieveVersion")
 	}
@@ -129,11 +131,57 @@ func (c *QRDBCredentialClient) CredentialRetrieveVersion(ctx context.Context, re
 	if err != nil {
 		return nil, err
 	}
-	var resp qrdbtransport.CredentialRetrieveVersionResponse
-	if err := decodeQRDBCredentialJSON("CredentialRetrieveVersion", text, &resp); err != nil {
+	body := []byte(text)
+	defer secure.Wipe(body)
+	var resp struct {
+		Value qrdbtransport.WireValue `json:"value"`
+	}
+	if err := decodeQRDBCredentialJSON("CredentialRetrieveVersion", string(body), &resp); err != nil {
+		resp.Value.Buffer.Destroy()
+		return nil, err
+	}
+	return resp.Value.Buffer, nil
+}
+
+// CredentialSetRotationPolicy calls qrdb_credential_set_rotation_policy.
+func (c *QRDBCredentialClient) CredentialSetRotationPolicy(ctx context.Context, req *qrdbtransport.CredentialSetRotationPolicyRequest) error {
+	if req == nil {
+		return refuseNilQRDBCredentialRequest("CredentialSetRotationPolicy")
+	}
+	_, err := c.t.callQRDBTool(ctx, "qrdb_credential_set_rotation_policy", map[string]interface{}{
+		"name":            req.Name,
+		"enabled":         req.Enabled,
+		"interval":        req.Interval,
+		"retain_versions": req.RetainVersions,
+	})
+	return err
+}
+
+// CredentialRotationPolicy calls qrdb_credential_rotation_policy.
+func (c *QRDBCredentialClient) CredentialRotationPolicy(ctx context.Context, name string) (*qrdbtransport.CredentialRotationPolicyResponse, error) {
+	text, err := c.t.callQRDBTool(ctx, "qrdb_credential_rotation_policy", map[string]interface{}{
+		"name": name,
+	})
+	if err != nil {
+		return nil, err
+	}
+	var resp qrdbtransport.CredentialRotationPolicyResponse
+	if err := decodeQRDBCredentialJSON("CredentialRotationPolicy", text, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
+}
+
+// CredentialMigrationConflicts has no QuicBaaS MCP tool; it refuses and
+// sends nothing.
+func (c *QRDBCredentialClient) CredentialMigrationConflicts(context.Context) (*qrdbtransport.CredentialMigrationConflictsResponse, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "CredentialMigrationConflicts"}
+}
+
+// CredentialResolveMigrationConflict has no QuicBaaS MCP tool; it refuses
+// and sends nothing.
+func (c *QRDBCredentialClient) CredentialResolveMigrationConflict(context.Context, *qrdbtransport.CredentialResolveMigrationConflictRequest) error {
+	return &qrdbtransport.NotImplementedError{Method: "CredentialResolveMigrationConflict"}
 }
 
 // CredentialListVersions calls qrdb_credential_list_versions.
@@ -182,18 +230,19 @@ func (c *QRDBCredentialClient) CredentialStore(ctx context.Context, name string,
 	return err
 }
 
-// CredentialRetrieve calls qrdb_credential_retrieve, which answers the value
-// base64-encoded (RFC 4648), and decodes it back to raw bytes.
-func (c *QRDBCredentialClient) CredentialRetrieve(ctx context.Context, name string) ([]byte, error) {
+// CredentialRetrieveBuffer calls qrdb_credential_retrieve, which answers the
+// value base64-encoded (RFC 4648), and decodes it straight into protected
+// memory. The caller owns the buffer and must Destroy it.
+func (c *QRDBCredentialClient) CredentialRetrieveBuffer(ctx context.Context, name string) (*secure.Buffer, error) {
 	text, err := c.t.callQRDBTool(ctx, "qrdb_credential_retrieve", map[string]interface{}{
 		"name": name,
 	})
 	if err != nil {
 		return nil, err
 	}
-	value, err := base64.StdEncoding.DecodeString(text)
+	buf, err := qrdbtransport.BufferFromBase64([]byte(text))
 	if err != nil {
 		return nil, errors.Wrap(err, errors.CodeInternal, qrdbCredentialComponent, "CredentialRetrieve: failed to decode value")
 	}
-	return value, nil
+	return buf, nil
 }

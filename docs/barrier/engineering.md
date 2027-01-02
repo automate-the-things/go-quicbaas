@@ -24,7 +24,7 @@ handling and storage encryption are in go-qrdb's
 - A QuicBaaS REST handler registers the wipe of a credential before it decodes the body, so a
   later decode error does not leave the credential behind.
 - `UnaryBarrierSealSOPINInterceptor` (`pkg/api/grpc`) applies the seal PIN check
-  to go-qrdb's own `BarrierSeal`, `BarrierRekey` and `BarrierRecoveryGenerate`
+  to go-qrdb's own `BarrierSeal` and `BarrierRecoveryGenerate`
   methods, with the same function the facade uses
   (`service.VerifyBarrierSealSOPIN`).
 - The go-xkms module's barrier and init routes are excluded from the shared REST
@@ -131,7 +131,7 @@ health. Anything else gets
 and an error on MCP. After an unseal the boot completes. A seal later narrows
 every transport to the same allowlist, without a restart.
 
-Never served while sealed: seal, rekey, enable-encryption, recovery generate,
+Never served while sealed: seal, enable-encryption, recovery generate,
 delete and status, and the tenant barrier.
 
 - The listeners bind `server.sealed_bind_host`, not `server.host`. Set it to a
@@ -224,10 +224,9 @@ the embedded node, for the system barrier or for one tenant's. `mechanism` is
 
 ## Lost shares
 
-- **The threshold can still be met:** unseal, then rekey. The new shares replace
-  all old ones.
-- **The threshold cannot be met:** use the recovery keys. With none, the data
-  cannot be decrypted.
+- There is no rekey: the shares of the ceremony stay as they are.
+- **The threshold cannot be met:** without enough shares or recovery keys the
+  data cannot be decrypted. Generate recovery keys before you need them.
 
 ## Tests
 

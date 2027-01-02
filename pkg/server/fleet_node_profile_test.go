@@ -47,6 +47,7 @@ func TestFleetNodeProfile_SignsForBothUsages(t *testing.T) {
 		CSRPEM:       newCSR(t, "agent-node-profile"),
 		Profile:      service.FleetNodeCertProfile,
 		ValidityDays: 30,
+		TenantID:     "acme",
 	})
 	if err != nil {
 		t.Fatalf("SignCSR under the fleet node profile: %v", err)

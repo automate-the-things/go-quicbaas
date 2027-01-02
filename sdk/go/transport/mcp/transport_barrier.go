@@ -18,10 +18,12 @@ import (
 	"encoding/json"
 	"strings"
 
+	qrdbmcpwire "github.com/jeremyhahn/go-qrdb/pkg/api/mcp/wire"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/bodysecret"
 )
 
 // =============================================================================
@@ -44,28 +46,10 @@ import (
 // Compile-time interface assertion.
 var _ qrdbtransport.BarrierClient = (*Transport)(nil)
 
-// BarrierInitialize initialises the barrier with a single-passphrase secret
-// by calling the qrdb_barrier_initialize MCP tool.
-func (t *Transport) BarrierInitialize(ctx context.Context, req *qrdbtransport.BarrierInitializeRequest) error {
-	if req == nil {
-		return errors.NewInvalidInput("mcp.BarrierInitialize", "request is required")
-	}
-	args := map[string]interface{}{
-		"secret": secretArg(req.Secret),
-	}
-	if req.BarrierStrategy != "" {
-		args["barrier_strategy"] = req.BarrierStrategy
-	}
-	if req.SOPin != "" {
-		args["so_pin"] = req.SOPin
-	}
-	if req.UserPin != "" {
-		args["user_pin"] = req.UserPin
-	}
-	if _, err := t.callBarrier(ctx, "qrdb_barrier_initialize", args); err != nil {
-		return err
-	}
-	return nil
+// BarrierInitialize has no QuicBaaS MCP tool: the init ceremony is the only
+// system bootstrap. It refuses and sends nothing.
+func (t *Transport) BarrierInitialize(_ context.Context, _ *qrdbtransport.BarrierInitializeRequest) error {
+	return &qrdbtransport.NotImplementedError{Method: "BarrierInitialize"}
 }
 
 // BarrierUnseal unseals the barrier with the master passphrase by calling
@@ -119,77 +103,10 @@ func (t *Transport) BarrierStatus(ctx context.Context) (*qrdbtransport.BarrierSt
 	return &resp, nil
 }
 
-// BarrierInitializeShamir is removed (#1830):
-// go-quicbaas registers no qrdb_barrier_shamir_initialize tool, so the call
-// fails with CodeUnimplemented before any tool call is made. The method
-// stays only because go-qrdb's transport.BarrierClient still declares it; a
-// Shamir barrier is brought up by the M-of-N ceremony.
-func (t *Transport) BarrierInitializeShamir(context.Context, *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
-	return nil, errors.New(errors.CodeUnimplemented, "mcp.BarrierInitializeShamir",
-		"go-quicbaas serves no system init-shamir verb (#1830); initialise a Shamir barrier through the ceremony")
-}
-
-// BarrierUnsealWithShare submits a single Shamir share toward the unseal
-// quorum by calling the qrdb_barrier_shamir_unseal_share MCP tool.
-func (t *Transport) BarrierUnsealWithShare(ctx context.Context, req *qrdbtransport.BarrierUnsealShareRequest) (*qrdbtransport.BarrierUnsealShareResponse, error) {
-	if req == nil {
-		return nil, errors.NewInvalidInput("mcp.BarrierUnsealWithShare", "request is required")
-	}
-	raw, err := t.callBarrier(ctx, "qrdb_barrier_shamir_unseal_share", map[string]interface{}{
-		"share": req.Share,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var resp qrdbtransport.BarrierUnsealShareResponse
-	if err := remarshalBarrier(raw, &resp); err != nil {
-		return nil, errors.Wrap(err, errors.CodeInternal, "mcp.BarrierUnsealWithShare", "failed to decode response")
-	}
-	return &resp, nil
-}
-
-// BarrierUnsealWithShares unseals the barrier in a single call with a complete
-// set of Shamir shares by calling the qrdb_barrier_shamir_unseal_shares
-// MCP tool. The shares are sent as one comma-separated string: the node's
-// handler reads the argument as a string and splits it on ",".
-func (t *Transport) BarrierUnsealWithShares(ctx context.Context, req *qrdbtransport.BarrierUnsealSharesRequest) error {
-	if req == nil {
-		return errors.NewInvalidInput("mcp.BarrierUnsealWithShares", "request is required")
-	}
-	if _, err := t.callBarrier(ctx, "qrdb_barrier_shamir_unseal_shares", map[string]interface{}{
-		"shares": strings.Join(req.Shares, ","),
-	}); err != nil {
-		return err
-	}
-	return nil
-}
-
-// BarrierRekey generates new Shamir shares for the existing root key by
-// calling the qrdb_barrier_rekey MCP tool.
-func (t *Transport) BarrierRekey(ctx context.Context, req *qrdbtransport.BarrierRekeyRequest) (*qrdbtransport.BarrierRekeyResponse, error) {
-	if req == nil {
-		return nil, errors.NewInvalidInput("mcp.BarrierRekey", "request is required")
-	}
-	soPIN, err := qrdbtransport.ResolveSOPIN(ctx, "BarrierRekey", req.SOPin)
-	if err != nil {
-		return nil, err
-	}
-	args := map[string]interface{}{
-		"threshold": req.Threshold,
-		"total":     req.Total,
-	}
-	if soPIN != "" {
-		args["so_pin"] = soPIN
-	}
-	raw, err := t.callBarrier(ctx, "qrdb_barrier_rekey", args)
-	if err != nil {
-		return nil, err
-	}
-	var resp qrdbtransport.BarrierRekeyResponse
-	if err := remarshalBarrier(raw, &resp); err != nil {
-		return nil, errors.Wrap(err, errors.CodeInternal, "mcp.BarrierRekey", "failed to decode response")
-	}
-	return &resp, nil
+// BarrierInitializeShamir has no QuicBaaS MCP tool: the init ceremony is
+// the only system bootstrap. It refuses and sends nothing.
+func (t *Transport) BarrierInitializeShamir(_ context.Context, _ *qrdbtransport.BarrierInitializeShamirRequest) (*qrdbtransport.BarrierInitializeShamirResponse, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "BarrierInitializeShamir"}
 }
 
 // BarrierGenerateRecoveryKeys generates recovery shares for disaster recovery
@@ -202,12 +119,15 @@ func (t *Transport) BarrierGenerateRecoveryKeys(ctx context.Context, req *qrdbtr
 	if err != nil {
 		return nil, err
 	}
+	defer soPIN.Wipe()
 	args := map[string]interface{}{
 		"threshold": req.Threshold,
-		"total":     req.Total,
 	}
-	if soPIN != "" {
-		args["so_pin"] = soPIN
+	if req.Policy != "" {
+		args["policy"] = req.Policy
+	}
+	if len(soPIN) != 0 {
+		args["so_pin"] = string(soPIN)
 	}
 	raw, err := t.callBarrier(ctx, "qrdb_barrier_recovery_generate", args)
 	if err != nil {
@@ -218,20 +138,6 @@ func (t *Transport) BarrierGenerateRecoveryKeys(ctx context.Context, req *qrdbtr
 		return nil, errors.Wrap(err, errors.CodeInternal, "mcp.BarrierGenerateRecoveryKeys", "failed to decode response")
 	}
 	return &resp, nil
-}
-
-// BarrierRecoverWithKeys unseals the barrier using recovery shares by calling
-// the qrdb_barrier_recovery_recover MCP tool.
-func (t *Transport) BarrierRecoverWithKeys(ctx context.Context, req *qrdbtransport.BarrierRecoverWithKeysRequest) error {
-	if req == nil {
-		return errors.NewInvalidInput("mcp.BarrierRecoverWithKeys", "request is required")
-	}
-	if _, err := t.callBarrier(ctx, "qrdb_barrier_recovery_recover", map[string]interface{}{
-		"keys": strings.Join(req.Keys, ","),
-	}); err != nil {
-		return err
-	}
-	return nil
 }
 
 // BarrierDeleteRecoveryKeys removes recovery-key metadata by calling the
@@ -259,25 +165,6 @@ func (t *Transport) BarrierHasRecoveryKeys(ctx context.Context) (*qrdbtransport.
 	return &qrdbtransport.BarrierHasRecoveryKeysResponse{HasKeys: wire.HasRecoveryKeys}, nil
 }
 
-// BarrierGenerateRootToken mints a new root token using Shamir shares by
-// calling the qrdb_barrier_root_token MCP tool.
-func (t *Transport) BarrierGenerateRootToken(ctx context.Context, req *qrdbtransport.BarrierGenerateRootTokenRequest) (*qrdbtransport.BarrierRootTokenResponse, error) {
-	if req == nil {
-		return nil, errors.NewInvalidInput("mcp.BarrierGenerateRootToken", "request is required")
-	}
-	raw, err := t.callBarrier(ctx, "qrdb_barrier_root_token", map[string]interface{}{
-		"shares": strings.Join(req.Shares, ","),
-	})
-	if err != nil {
-		return nil, err
-	}
-	var resp qrdbtransport.BarrierRootTokenResponse
-	if err := remarshalBarrier(raw, &resp); err != nil {
-		return nil, errors.Wrap(err, errors.CodeInternal, "mcp.BarrierGenerateRootToken", "failed to decode response")
-	}
-	return &resp, nil
-}
-
 // OfficerRegister registers a Security Officer for the system barrier by
 // calling the qrdb_barrier_officer_register MCP tool. The signed certificate
 // in the response must be delivered to the officer out of band.
@@ -285,15 +172,9 @@ func (t *Transport) OfficerRegister(ctx context.Context, req *qrdbtransport.Offi
 	if req == nil {
 		return nil, errors.NewInvalidInput("mcp.OfficerRegister", "request is required")
 	}
-	args := map[string]interface{}{
-		"username": req.Username,
-		"csr_pem":  string(req.CSRPEM),
-	}
-	if req.AuthenticatorType != "" {
-		args["authenticator_type"] = req.AuthenticatorType
-	}
-	if req.AuthenticatorRef != "" {
-		args["authenticator_ref"] = req.AuthenticatorRef
+	args, err := officerRegisterArgs(req)
+	if err != nil {
+		return nil, errors.Wrap(err, errors.CodeInvalidInput, "mcp.OfficerRegister", "failed to encode request")
 	}
 	raw, err := t.callBarrier(ctx, "qrdb_barrier_officer_register", args)
 	if err != nil {
@@ -379,40 +260,15 @@ func (t *Transport) ShareClaimComplete(ctx context.Context, req *qrdbtransport.S
 	return &resp, nil
 }
 
-// ShamirSealVote submits a Shamir share as a seal vote for a Shamir-protected
-// system barrier by calling the qrdb_barrier_shamir_seal_vote MCP tool.
-func (t *Transport) ShamirSealVote(ctx context.Context, req *qrdbtransport.ShamirSealVoteRequest) (*qrdbtransport.ShamirSealVoteResponse, error) {
-	if req == nil {
-		return nil, errors.NewInvalidInput("mcp.ShamirSealVote", "request is required")
-	}
-	raw, err := t.callBarrier(ctx, "qrdb_barrier_shamir_seal_vote", map[string]interface{}{
-		"share": req.Share,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var resp qrdbtransport.ShamirSealVoteResponse
-	if err := remarshalBarrier(raw, &resp); err != nil {
-		return nil, errors.Wrap(err, errors.CodeInternal, "mcp.ShamirSealVote", "failed to decode response")
-	}
-	return &resp, nil
-}
-
 // RecoveryOfficerRegister registers a Security Officer for recovery key
 // distribution by calling the qrdb_barrier_recovery_officer_register MCP tool.
 func (t *Transport) RecoveryOfficerRegister(ctx context.Context, req *qrdbtransport.OfficerRegisterRequest) (*qrdbtransport.OfficerRegisterResponse, error) {
 	if req == nil {
 		return nil, errors.NewInvalidInput("mcp.RecoveryOfficerRegister", "request is required")
 	}
-	args := map[string]interface{}{
-		"username": req.Username,
-		"csr_pem":  string(req.CSRPEM),
-	}
-	if req.AuthenticatorType != "" {
-		args["authenticator_type"] = req.AuthenticatorType
-	}
-	if req.AuthenticatorRef != "" {
-		args["authenticator_ref"] = req.AuthenticatorRef
+	args, err := officerRegisterArgs(req)
+	if err != nil {
+		return nil, errors.Wrap(err, errors.CodeInvalidInput, "mcp.RecoveryOfficerRegister", "failed to encode request")
 	}
 	raw, err := t.callBarrier(ctx, "qrdb_barrier_recovery_officer_register", args)
 	if err != nil {
@@ -501,6 +357,39 @@ func (t *Transport) BarrierEnableEncryption(ctx context.Context, req *qrdbtransp
 	return &resp, nil
 }
 
+// BarrierChangePassphrase has no QuicBaaS MCP tool; it refuses and sends
+// nothing.
+func (t *Transport) BarrierChangePassphrase(_ context.Context, _ *qrdbtransport.BarrierChangePassphraseRequest) error {
+	return &qrdbtransport.NotImplementedError{Method: "BarrierChangePassphrase"}
+}
+
+// BarrierClusterUnseal has no QuicBaaS MCP tool; it refuses and sends
+// nothing.
+func (t *Transport) BarrierClusterUnseal(_ context.Context) (*qrdbtransport.ClusterSeal, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "BarrierClusterUnseal"}
+}
+
+// BarrierQuorumBegin has no QuicBaaS MCP tool; it refuses and sends nothing.
+func (t *Transport) BarrierQuorumBegin(_ context.Context, _ *qrdbtransport.QuorumBeginRequest) (*qrdbtransport.QuorumChallenge, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "BarrierQuorumBegin"}
+}
+
+// BarrierQuorumSubmit has no QuicBaaS MCP tool; it refuses and sends nothing.
+func (t *Transport) BarrierQuorumSubmit(_ context.Context, _ *qrdbtransport.QuorumSubmitRequest) (*qrdbtransport.QuorumOutcome, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "BarrierQuorumSubmit"}
+}
+
+// BarrierRekeyStart has no QuicBaaS MCP tool; it refuses and sends nothing.
+func (t *Transport) BarrierRekeyStart(_ context.Context, _ *qrdbtransport.RekeyStartRequest) (*qrdbtransport.QuorumRound, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "BarrierRekeyStart"}
+}
+
+// BarrierOfficerRevoke has no QuicBaaS MCP tool; it refuses and sends
+// nothing.
+func (t *Transport) BarrierOfficerRevoke(_ context.Context, _ *qrdbtransport.OfficerRevokeRequest) (*qrdbtransport.QuorumRound, error) {
+	return nil, &qrdbtransport.NotImplementedError{Method: "BarrierOfficerRevoke"}
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -557,12 +446,13 @@ func (t *Transport) callBarrier(ctx context.Context, name string, args map[strin
 	// A user PIN sent without an SO PIN is not covered by the SO PIN
 	// guard, and binding it with WithSOPIN would send it as the SO PIN.
 	// Mark the tool call instead, so pinHopRoundTripper holds every hop
-	// of it to https and the configured host.
+	// of it to https and the configured host. The mark for a secret in the
+	// body has the shared credential policy refuse the redirect itself.
 	if userPIN, _ := args["user_pin"].(string); userPIN != "" && !guarded {
 		if !strings.HasPrefix(t.endpoint, "https://") {
 			return nil, &PINRequiresTLSError{}
 		}
-		callCtx = withPINHopGuard(callCtx)
+		callCtx = bodysecret.With(withPINHopGuard(callCtx))
 	}
 	if err := t.ensureInitialized(ctx); err != nil {
 		return nil, err
@@ -578,25 +468,20 @@ func (t *Transport) callBarrier(ctx context.Context, name string, args map[strin
 	return t.callTool(callCtx, name, args)
 }
 
-// officerRegisterWireResponse is an officer registration as the server
-// sends it: cert_pem is PEM text, which encoding/json cannot decode into
-// OfficerRegisterResponse's []byte CertPEM (it would expect base64).
-type officerRegisterWireResponse struct {
-	CertPEM    string `json:"cert_pem"`
-	ShareIndex int    `json:"share_index"`
+// officerRegisterArgs renders an officer registration as tool arguments
+// exactly as go-qrdb's own MCP client does: the shared wire encoding, with
+// the holder fields (factors, encryption key) carried as JSON strings.
+func officerRegisterArgs(req *qrdbtransport.OfficerRegisterRequest) (map[string]interface{}, error) {
+	return qrdbmcpwire.EncodeArgs(req, qrdbmcpwire.HolderJSONFields...)
 }
 
-// decodeOfficerRegister decodes an officer registration tool result,
-// converting the PEM text of cert_pem to bytes, as the go-qrdb client does.
+// decodeOfficerRegister decodes an officer registration tool result.
 func decodeOfficerRegister(raw interface{}) (*qrdbtransport.OfficerRegisterResponse, error) {
-	var wire officerRegisterWireResponse
-	if err := remarshalBarrier(raw, &wire); err != nil {
+	var resp qrdbtransport.OfficerRegisterResponse
+	if err := remarshalBarrier(raw, &resp); err != nil {
 		return nil, err
 	}
-	return &qrdbtransport.OfficerRegisterResponse{
-		CertPEM:    []byte(wire.CertPEM),
-		ShareIndex: wire.ShareIndex,
-	}, nil
+	return &resp, nil
 }
 
 // remarshalBarrier copies the JSON shape from src (already-decoded interface{}

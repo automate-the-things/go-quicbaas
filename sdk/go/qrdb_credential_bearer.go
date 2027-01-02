@@ -6,6 +6,7 @@ package quicbaas
 import (
 	"context"
 
+	qrdbsecure "github.com/jeremyhahn/go-qrdb/sdk/go/secure"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"google.golang.org/grpc/metadata"
 )
@@ -51,11 +52,6 @@ func (b *qrdbBearerCredentialClient) CredentialRotate(ctx context.Context, req *
 	return b.inner.CredentialRotate(b.ctx(ctx), req)
 }
 
-// CredentialRetrieveVersion forwards with the bearer attached.
-func (b *qrdbBearerCredentialClient) CredentialRetrieveVersion(ctx context.Context, req *qrdbtransport.CredentialRetrieveVersionRequest) (*qrdbtransport.CredentialRetrieveVersionResponse, error) {
-	return b.inner.CredentialRetrieveVersion(b.ctx(ctx), req)
-}
-
 // CredentialListVersions forwards with the bearer attached.
 func (b *qrdbBearerCredentialClient) CredentialListVersions(ctx context.Context, req *qrdbtransport.CredentialListVersionsRequest) (*qrdbtransport.CredentialListVersionsResponse, error) {
 	return b.inner.CredentialListVersions(b.ctx(ctx), req)
@@ -71,7 +67,26 @@ func (b *qrdbBearerCredentialClient) CredentialStore(ctx context.Context, name s
 	return b.inner.CredentialStore(b.ctx(ctx), name, value)
 }
 
-// CredentialRetrieve forwards with the bearer attached.
-func (b *qrdbBearerCredentialClient) CredentialRetrieve(ctx context.Context, name string) ([]byte, error) {
-	return b.inner.CredentialRetrieve(b.ctx(ctx), name)
+func (b *qrdbBearerCredentialClient) CredentialRetrieveBuffer(ctx context.Context, name string) (*qrdbsecure.Buffer, error) {
+	return b.inner.CredentialRetrieveBuffer(b.ctx(ctx), name)
+}
+
+func (b *qrdbBearerCredentialClient) CredentialRetrieveVersionBuffer(ctx context.Context, req *qrdbtransport.CredentialRetrieveVersionRequest) (*qrdbsecure.Buffer, error) {
+	return b.inner.CredentialRetrieveVersionBuffer(b.ctx(ctx), req)
+}
+
+func (b *qrdbBearerCredentialClient) CredentialSetRotationPolicy(ctx context.Context, req *qrdbtransport.CredentialSetRotationPolicyRequest) error {
+	return b.inner.CredentialSetRotationPolicy(b.ctx(ctx), req)
+}
+
+func (b *qrdbBearerCredentialClient) CredentialRotationPolicy(ctx context.Context, name string) (*qrdbtransport.CredentialRotationPolicyResponse, error) {
+	return b.inner.CredentialRotationPolicy(b.ctx(ctx), name)
+}
+
+func (b *qrdbBearerCredentialClient) CredentialMigrationConflicts(ctx context.Context) (*qrdbtransport.CredentialMigrationConflictsResponse, error) {
+	return b.inner.CredentialMigrationConflicts(b.ctx(ctx))
+}
+
+func (b *qrdbBearerCredentialClient) CredentialResolveMigrationConflict(ctx context.Context, req *qrdbtransport.CredentialResolveMigrationConflictRequest) error {
+	return b.inner.CredentialResolveMigrationConflict(b.ctx(ctx), req)
 }

@@ -50,8 +50,13 @@ func TestPasswordFieldCanaryNoPlaintextEscape(t *testing.T) {
 	if err := json.Unmarshal([]byte(`"`+encoded+`"`), &f); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if !bytes.Equal(f.Buffer().Bytes(), plaintext) {
-		t.Fatalf("plaintext mismatch in buffer before destroy")
+	if err := f.Buffer().WithBytes(func(b []byte) error {
+		if !bytes.Equal(b, plaintext) {
+			t.Fatalf("plaintext mismatch in buffer before destroy")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("WithBytes before destroy: %v", err)
 	}
 	f.Destroy()
 

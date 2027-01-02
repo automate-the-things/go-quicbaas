@@ -58,6 +58,29 @@ func TestXKMSModuleWebAuthnTenantIsTheSystemTenant(t *testing.T) {
 	}
 }
 
+// recordingWebAuthnCredentialStore is the undecorated go-xkms credential
+// store: it keeps what Save writes so a test can tell whether a registration
+// reached it.
+type recordingWebAuthnCredentialStore struct {
+	xkmswebauthn.CredentialStore
+	saved map[string]*xkmswebauthn.Credential
+}
+
+func (r *recordingWebAuthnCredentialStore) Save(_ context.Context, cred *xkmswebauthn.Credential) error {
+	if r.saved == nil {
+		r.saved = make(map[string]*xkmswebauthn.Credential)
+	}
+	r.saved[string(cred.ID)] = cred
+	return nil
+}
+
+func (r *recordingWebAuthnCredentialStore) GetByCredentialID(_ context.Context, credID []byte) (*xkmswebauthn.Credential, error) {
+	if cred, ok := r.saved[string(credID)]; ok {
+		return cred, nil
+	}
+	return nil, xkmswebauthn.ErrCredentialNotFound
+}
+
 // TestXKMSModuleWebAuthnDecorator_RefusesUntilBound is the composer-side
 // fail-closed guard: the decorator is handed to go-xkms while the qrdb node is
 // still being built, so before IAM initialisation it must refuse registrations
@@ -70,7 +93,7 @@ func TestXKMSModuleWebAuthnDecorator_RefusesUntilBound(t *testing.T) {
 		t.Fatalf("xkmsModuleWebAuthnCredentialStoreDecorator: %v", err)
 	}
 
-	inner := xkmswebauthn.NewMemoryCredentialStore()
+	inner := &recordingWebAuthnCredentialStore{}
 	decorated := decorate(inner)
 	if decorated == nil {
 		t.Fatal("decorator returned nil for a valid store")

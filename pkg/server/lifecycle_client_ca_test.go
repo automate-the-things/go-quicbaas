@@ -34,6 +34,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // assertPlatformCATrusted parses the platform xkms CA bundle and asserts every
@@ -188,7 +190,12 @@ func TestInitializeCA_OperatorTLSCAFileAtDefaultPathUnchanged(t *testing.T) {
 
 	operator := newTestAnchorCA(t, "operator CA")
 	path := filepath.Join(dataDir, "certs", "ca-chain.crt")
-	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	// The certs directory is the cert store's go-qrdb file data directory,
+	// and the bumped engine refuses to open a non-empty directory it did not
+	// create: the node has booted once before the operator places the file.
+	certStore, err := xkmssdk.NewFileStorageBackend(filepath.Dir(path))
+	require.NoError(t, err)
+	require.NoError(t, certStore.Close())
 	data := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: operator.cert.Raw})
 	require.NoError(t, os.WriteFile(path, data, 0o600))
 	cfg.Security.TLSCAFile = path

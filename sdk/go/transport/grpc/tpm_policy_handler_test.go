@@ -118,7 +118,7 @@ func TestTPMPolicy_GRPC_EveryVerbReachesKeystoreService(t *testing.T) {
 		req    interface{}
 	}{
 		{"TPMPolicyCreate", &xkmstransport.TPMPolicyCreateRequest{Name: "policy-a"}},
-		{"TPMPolicyUpdate", named},
+		{"TPMPolicyUpdate", &xkmstransport.TPMPolicyUpdateRequest{TenantID: "tenant-a", Name: "policy-a", Branch: "next", ReferenceValues: []byte("corim")}},
 		{"TPMPolicyRevoke", named},
 		{"TPMPolicyVerify", named},
 		{"TPMPolicyDelete", &xkmstransport.TPMPolicyDeleteRequest{Name: "policy-a"}},
@@ -151,6 +151,7 @@ func TestTPMPolicy_GRPC_RefusesBadRequestsBeforeSend(t *testing.T) {
 		req    interface{}
 	}{
 		{"TPMPolicyGet", struct{}{}},
+		{"TPMPolicyUpdate", &xkmstransport.TPMPolicyRequest{Name: "policy-a"}},
 		{"TPMPolicyList", (*xkmstransport.TPMPolicyListRequest)(nil)},
 		{"GetTenantTPMMode", ""},
 		{"TenantVTPMStart", 7},

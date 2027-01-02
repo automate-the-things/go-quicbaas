@@ -84,12 +84,12 @@ func (t *Transport) CallRPC(ctx context.Context, method string, params json.RawM
 }
 
 // IsSessionTerminated reports whether err (as returned by CallRPC) means the
-// server rejected the request because it carried no live MCP session: the
-// Streamable HTTP server answers any non-"initialize" request without a
-// recognized Mcp-Session-Id with HTTP 404, which the MCP client surfaces as a
-// session-terminated error, and a request that carried no Mcp-Session-Id at
-// all with HTTP 400 "Missing session ID", which markMissingSession maps to the
-// same error. The remedy is to send "initialize" again and
+// server rejected the request because the MCP session it carried is no longer
+// live, or because it carried none: the Streamable HTTP server answers a
+// non-"initialize" request whose Mcp-Session-Id it does not recognize with
+// HTTP 404, which the MCP client surfaces as a session-terminated error, and
+// a request that carried no Mcp-Session-Id at all with HTTP 400 "Missing
+// session ID", which markMissingSession maps to the same error. The remedy is to send "initialize" again and
 // retry; a caller that forwards another peer's frames (such as a stdio
 // bridge) uses this to recover from a session the server expired.
 func IsSessionTerminated(err error) bool {

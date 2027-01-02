@@ -39,6 +39,7 @@ import (
 // hookRegistrar runs hook in place of the fleet registry's commit, so a test
 // can act between the enrolment's credential writes and its refusal.
 type hookRegistrar struct {
+	fleetNodeCertRecords
 	hook func() error
 }
 

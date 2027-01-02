@@ -19,7 +19,6 @@ import (
 	"context"
 	"testing"
 
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/credentials/credstore"
@@ -33,17 +32,11 @@ import (
 // its versions from that tenant's store, never from the system store.
 func TestGuardCredentialServicer_TenantCredentialReadsTheTenantStore(t *testing.T) {
 	ctx := context.Background()
-	reg := buildTestBarrierRegistry(t)
-	strategy, err := qrdbsdk.NewSoftwareStrategy([]byte("tenant-a-pass"))
-	require.NoError(t, err)
-	tb, err := reg.RegisterTenant(ctx, "tenant-a", qrdbsdk.NewMemoryBackend(), qrdbsdk.BarrierConfig{}, strategy)
-	require.NoError(t, err)
-	creds, err := qrdbsdk.CredentialsFor([]byte("tenant-a-pass"))
-	require.NoError(t, err)
-	defer creds.Secret.Destroy()
-	require.NoError(t, tb.Barrier().Initialize(ctx, creds))
+	creds := buildTestCredentialRegistry(t)
+	reg := creds.BarrierRegistry
+	registerTestTenant(t, reg, "tenant-a", "tenant-a-pass")
 
-	stores := dynamicCredentialStores(reg, nil, credentialTenantScope)
+	stores := dynamicCredentialStores(reg, &dscTrackingSystemStore{node: creds.node}, credentialTenantScope)
 	gen, err := credstore.NewGenerator(stores)
 	require.NoError(t, err)
 	ctxA := tenantctx.WithTenant(ctx, "tenant-a")
@@ -53,28 +46,28 @@ func TestGuardCredentialServicer_TenantCredentialReadsTheTenantStore(t *testing.
 
 	leases := newDSCLeases()
 	leases.activate(cred.CredentialID)
-	system := newDSCMapCredentials()
+	system := &dscTrackingServicer{ServiceCredentialServicer: creds.node, tracking: &dscTrackingSystemStore{node: creds.node}}
 	guarded := &leaseGuardedCredentialServicer{
 		ServiceCredentialServicer: system,
 		validator:                 func() service.DynamicCredentialLeaseValidator { return leases },
 		tenantStores:              stores,
 	}
 
-	v, err := guarded.CredentialRetrieve(ctxA, name)
+	v, err := dscRetrieve(ctxA, guarded, name)
 	require.NoError(t, err, "a tenant could not read its own active credential directly")
 	require.Equal(t, cred.Data["value"], string(v))
-	v, err = guarded.CredentialRetrieveVersion(ctxA, name, 1)
+	v, err = dscRetrieveVersion(ctxA, guarded, name, 1)
 	require.NoError(t, err, "a tenant could not read its own active credential's version directly")
 	require.Equal(t, cred.Data["value"], string(v))
-	require.Zero(t, system.callCount(), "a tenant credential read reached the system store")
+	require.Zero(t, system.tracking.systemCalls(), "a tenant credential read reached the system store")
 	leases.mu.Lock()
 	require.NotEmpty(t, leases.tenants)
 	require.Equal(t, "tenant-a", leases.tenants[len(leases.tenants)-1], "the lease was not checked in the caller's tenant")
 	leases.mu.Unlock()
 
 	leases.expire(cred.CredentialID)
-	_, err = guarded.CredentialRetrieve(ctxA, name)
+	_, err = dscRetrieve(ctxA, guarded, name)
 	require.Error(t, err, "a tenant credential was read directly after its lease expired")
-	_, err = guarded.CredentialRetrieveVersion(ctxA, name, 1)
+	_, err = dscRetrieveVersion(ctxA, guarded, name, 1)
 	require.Error(t, err, "a tenant credential version was read directly after its lease expired")
 }

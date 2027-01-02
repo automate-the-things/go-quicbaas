@@ -190,73 +190,20 @@ func spendWindowSize(raw interface{}) (time.Duration, error) {
 	}
 }
 
-// accountSpendSchema describes an account's spend-policy argument.
-func accountSpendSchema(description string) map[string]interface{} {
-	return map[string]interface{}{
-		"type":        "object",
-		"description": description,
-		"properties": map[string]interface{}{
-			"quota": spendLimitsSchema("The account's sliding windows"),
-			"breaker": map[string]interface{}{
-				"type":        "object",
-				"description": "Take the account out of service after failure_threshold failures within window, for cooldown",
-				"properties": map[string]interface{}{
-					"window":            map[string]interface{}{"description": "A Go duration or nanoseconds"},
-					"failure_threshold": map[string]interface{}{"type": "integer", "minimum": 1},
-					"cooldown":          map[string]interface{}{"description": "A Go duration or nanoseconds"},
-				},
-			},
-		},
-	}
-}
-
-// getAccountSpendPolicy reads an account's spend-policy argument. present is
-// false when the caller did not send one.
-func getAccountSpendPolicy(args map[string]interface{}, key string) (policy orchestration.AccountSpendPolicy, present bool, err error) {
-	raw, present := args[key]
-	if !present || raw == nil {
-		return orchestration.AccountSpendPolicy{}, false, nil
-	}
-	fields, ok := raw.(map[string]interface{})
-	if !ok {
-		return orchestration.AccountSpendPolicy{}, true, &SpendLimitsArgumentError{Key: key, Index: -1, Message: "must be an object"}
-	}
-	policy.Quota, _, err = getSpendLimits(fields, "quota")
-	if err != nil {
-		return orchestration.AccountSpendPolicy{}, true, err
-	}
-	if breakerRaw, has := fields["breaker"]; has && breakerRaw != nil {
-		breaker, ok := breakerRaw.(map[string]interface{})
-		if !ok {
-			return orchestration.AccountSpendPolicy{}, true, &SpendLimitsArgumentError{Key: key + ".breaker", Index: -1, Message: "must be an object"}
+// wholeNumber reads a JSON number that must be integral. JSON decodes every
+// number to float64, so a fractional or out-of-range value is refused here
+// rather than silently truncated.
+func wholeNumber(v interface{}) (int64, bool) {
+	switch n := v.(type) {
+	case int:
+		return int64(n), true
+	case int64:
+		return n, true
+	case float64:
+		if n != math.Trunc(n) || n < math.MinInt64 || n >= math.MaxInt64 {
+			return 0, false
 		}
-		window, err := spendWindowSize(breaker["window"])
-		if err != nil {
-			return orchestration.AccountSpendPolicy{}, true, &SpendLimitsArgumentError{Key: key + ".breaker.window", Index: -1, Message: err.Error()}
-		}
-		cooldown, err := spendWindowSize(breaker["cooldown"])
-		if err != nil {
-			return orchestration.AccountSpendPolicy{}, true, &SpendLimitsArgumentError{Key: key + ".breaker.cooldown", Index: -1, Message: err.Error()}
-		}
-		threshold, ok := spendCount(breaker, "failure_threshold")
-		if !ok || threshold > math.MaxInt32 {
-			return orchestration.AccountSpendPolicy{}, true, &SpendLimitsArgumentError{Key: key + ".breaker", Index: -1, Field: "failure_threshold", Message: spendCountMessage}
-		}
-		policy.Breaker = &orchestration.BreakerPolicy{
-			Window:           window,
-			FailureThreshold: int(threshold),
-			Cooldown:         cooldown,
-		}
+		return int64(n), true
 	}
-	return policy, true, nil
-}
-
-// optionalAccountSpendPolicy reads an update's spend policy as the service's
-// "nil means unchanged" pointer.
-func optionalAccountSpendPolicy(args map[string]interface{}, key string) (*orchestration.AccountSpendPolicy, error) {
-	policy, present, err := getAccountSpendPolicy(args, key)
-	if err != nil || !present {
-		return nil, err
-	}
-	return &policy, nil
+	return 0, false
 }

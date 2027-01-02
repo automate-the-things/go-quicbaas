@@ -68,14 +68,14 @@ The lease rules are in [dynamic-secrets.md](dynamic-secrets.md).
 
 | Capability | REST | gRPC / Unix (`DynamicSecretsService`) | QUIC | MCP tool | SDK method | Permission |
 |---|---|---|---|---|---|---|
-| Create role | `POST /api/v1/secrets/dynamic/roles` | `CreateRole` | as REST | `quicbaas_dynamic_secrets_create_role` | `CreateRole` | `dynamic_secrets:role_create` |
-| Get role | `GET /api/v1/secrets/dynamic/roles/{name}` | `GetRole` | as REST | `quicbaas_dynamic_secrets_get_role` | `GetRole` | `dynamic_secrets:role_read` |
-| List roles | `GET /api/v1/secrets/dynamic/roles?prefix=` | `ListRoles` | as REST | `quicbaas_dynamic_secrets_list_roles` | `ListRoles` | `dynamic_secrets:role_list` |
-| Delete role | `DELETE /api/v1/secrets/dynamic/roles/{name}` | `DeleteRole` | as REST | `quicbaas_dynamic_secrets_delete_role` | `DeleteRole` | `dynamic_secrets:role_delete` |
-| Generate credential | `POST /api/v1/secrets/dynamic/credentials/{role}` | `GenerateCredential` | as REST | `quicbaas_dynamic_secrets_generate` | `GenerateCredential` | `dynamic_secrets:generate` |
-| Renew lease | `POST /api/v1/secrets/dynamic/leases/{id}/renew` | `RenewLease` | as REST | `quicbaas_dynamic_secrets_renew_lease` | `RenewLease` | `dynamic_secrets:lease_renew` |
-| Revoke lease | `DELETE /api/v1/secrets/dynamic/leases/{id}` | `RevokeLease` | as REST | `quicbaas_dynamic_secrets_revoke_lease` | `RevokeLease` | `dynamic_secrets:lease_revoke` |
-| List leases | `GET /api/v1/secrets/dynamic/leases?prefix=` | `ListLeases` | as REST | `quicbaas_dynamic_secrets_list_leases` | `ListLeases` | `dynamic_secrets:lease_list` |
+| Create role | `POST /api/v1/secrets/dynamic/roles` | `CreateRole` | as REST | `quicbaas_dynamicsecrets_v1_DynamicSecretsService_CreateRole` | `CreateRole` | `dynamic_secrets:role_create` |
+| Get role | `GET /api/v1/secrets/dynamic/roles/{name}` | `GetRole` | as REST | `quicbaas_dynamicsecrets_v1_DynamicSecretsService_GetRole` | `GetRole` | `dynamic_secrets:role_read` |
+| List roles | `GET /api/v1/secrets/dynamic/roles?prefix=` | `ListRoles` | as REST | `quicbaas_dynamicsecrets_v1_DynamicSecretsService_ListRoles` | `ListRoles` | `dynamic_secrets:role_list` |
+| Delete role | `DELETE /api/v1/secrets/dynamic/roles/{name}` | `DeleteRole` | as REST | `quicbaas_dynamicsecrets_v1_DynamicSecretsService_DeleteRole` | `DeleteRole` | `dynamic_secrets:role_delete` |
+| Generate credential | `POST /api/v1/secrets/dynamic/credentials/{role}` | `GenerateCredential` | as REST | `quicbaas_dynamicsecrets_v1_DynamicSecretsService_GenerateCredential` | `GenerateCredential` | `dynamic_secrets:generate` |
+| Renew lease | `POST /api/v1/secrets/dynamic/leases/{id}/renew` | `RenewLease` | as REST | `quicbaas_dynamicsecrets_v1_DynamicSecretsService_RenewLease` | `RenewLease` | `dynamic_secrets:lease_renew` |
+| Revoke lease | `DELETE /api/v1/secrets/dynamic/leases/{id}` | `RevokeLease` | as REST | `quicbaas_dynamicsecrets_v1_DynamicSecretsService_RevokeLease` | `RevokeLease` | `dynamic_secrets:lease_revoke` |
+| List leases | `GET /api/v1/secrets/dynamic/leases?prefix=` | `ListLeases` | as REST | `quicbaas_dynamicsecrets_v1_DynamicSecretsService_ListLeases` | `ListLeases` | `dynamic_secrets:lease_list` |
 
 ## REST requests and responses
 

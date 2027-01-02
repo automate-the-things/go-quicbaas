@@ -35,7 +35,7 @@ import (
 // processor leaves in AuditConfig.SignKey. It panics on a seal failure so it
 // can sit in struct literals and test tables.
 func testSignKey(key string) *secret.SecretValue {
-	v, err := secret.NewSecretValue("credential://test-audit-sign-key", []byte(key), secret.StrategyCredential)
+	v, err := secret.NewSecretValue(context.Background(), "credential://test-audit-sign-key", []byte(key), secret.StrategyCredential)
 	if err != nil {
 		panic(fmt.Sprintf("seal test sign key: %v", err))
 	}
@@ -132,7 +132,7 @@ func TestNewAuditLogger_RefusesAnInlineSignKey(t *testing.T) {
 
 	mustSeal := func(raw string, strategy secret.ResolvedStrategy) *secret.SecretValue {
 		t.Helper()
-		v, err := secret.NewSecretValue(raw, []byte(key), strategy)
+		v, err := secret.NewSecretValue(context.Background(), raw, []byte(key), strategy)
 		if err != nil {
 			t.Fatalf("seal %q: %v", raw, err)
 		}
@@ -241,7 +241,7 @@ func TestAuditLogger_OwnsSealedKeyCopy(t *testing.T) {
 		Result:    ResultSuccess,
 		IPAddress: "192.0.2.1",
 	}
-	sig, err := al.signEvent(event)
+	sig, err := al.signEvent(context.Background(), event)
 	if err != nil {
 		t.Fatalf("signEvent after caller Clear: %v", err)
 	}
@@ -258,7 +258,7 @@ func TestAuditLogger_OwnsSealedKeyCopy(t *testing.T) {
 	if err := al.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if _, err := al.signEvent(event); err == nil {
+	if _, err := al.signEvent(context.Background(), event); err == nil {
 		t.Fatal("signEvent after Close succeeded; the key must be destroyed")
 	}
 	if al.VerifySignature(event) {
@@ -300,7 +300,7 @@ func TestAuditSignature_CoversEveryPersistedField(t *testing.T) {
 	}
 	signed := func() *AuditEvent {
 		ev := base()
-		sig, err := al.signEvent(ev)
+		sig, err := al.signEvent(context.Background(), ev)
 		if err != nil {
 			t.Fatalf("signEvent: %v", err)
 		}
@@ -337,7 +337,7 @@ func TestAuditSignature_CoversEveryPersistedField(t *testing.T) {
 		ev := base()
 		ev.Resource = "doc|x"
 		ev.Result = "y"
-		sig, err := al.signEvent(ev)
+		sig, err := al.signEvent(context.Background(), ev)
 		if err != nil {
 			t.Fatalf("signEvent: %v", err)
 		}

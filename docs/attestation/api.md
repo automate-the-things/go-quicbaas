@@ -14,17 +14,17 @@ every transport:
 
 | Verb | REST and QUIC | MCP tool | Permission |
 |---|---|---|---|
-| Verify | `POST /api/v1/attestation/verify` | `quicbaas_attestation_verify` | `attestation:verify` |
-| VerifyChain | `POST /api/v1/attestation/verify-chain` | `quicbaas_attestation_verify_chain` | `attestation:verify` |
-| AttestContainer | `POST /api/v1/attestation/attest-container` | `quicbaas_attestation_attest_container` | `attestation:attest` |
-| PutEndorsement | `PUT /api/v1/attestation/endorsements/{name}` | `quicbaas_attestation_put_endorsement` | `attestation:provision` |
-| ListEndorsements | `GET /api/v1/attestation/endorsements?kind=` | `quicbaas_attestation_list_endorsements` | `attestation:verify` |
-| DeleteEndorsement | `DELETE /api/v1/attestation/endorsements/{name}` → 204 | `quicbaas_attestation_delete_endorsement` | `attestation:provision` |
-| PutReferenceValues | `PUT /api/v1/attestation/reference-values/{name}` | `quicbaas_attestation_put_reference_values` | `attestation:provision` |
-| GetReferenceValues | `GET /api/v1/attestation/reference-values/{name}` | `quicbaas_attestation_get_reference_values` | `attestation:verify` |
-| ListReferenceValues | `GET /api/v1/attestation/reference-values` | `quicbaas_attestation_list_reference_values` | `attestation:verify` |
-| DeleteReferenceValues | `DELETE /api/v1/attestation/reference-values/{name}` → 204 | `quicbaas_attestation_delete_reference_values` | `attestation:provision` |
-| AppraiseQuote | `POST /api/v1/attestation/appraise-quote` | `quicbaas_attestation_appraise_quote` | `attestation:verify` |
+| Verify | `POST /api/v1/attestation/verify` | `quicbaas_attestation_v1_AttestationService_Verify` | `attestation:verify` |
+| VerifyChain | `POST /api/v1/attestation/verify-chain` | `quicbaas_attestation_v1_AttestationService_VerifyChain` | `attestation:verify` |
+| AttestContainer | `POST /api/v1/attestation/attest-container` | `quicbaas_attestation_v1_AttestationService_AttestContainer` | `attestation:attest` |
+| PutEndorsement | `PUT /api/v1/attestation/endorsements/{name}` | `quicbaas_attestation_v1_AttestationService_PutEndorsement` | `attestation:provision` |
+| ListEndorsements | `GET /api/v1/attestation/endorsements?kind=` | `quicbaas_attestation_v1_AttestationService_ListEndorsements` | `attestation:verify` |
+| DeleteEndorsement | `DELETE /api/v1/attestation/endorsements/{name}` → 204 | `quicbaas_attestation_v1_AttestationService_DeleteEndorsement` | `attestation:provision` |
+| PutReferenceValues | `PUT /api/v1/attestation/reference-values/{name}` | `quicbaas_attestation_v1_AttestationService_PutReferenceValues` | `attestation:provision` |
+| GetReferenceValues | `GET /api/v1/attestation/reference-values/{name}` | `quicbaas_attestation_v1_AttestationService_GetReferenceValues` | `attestation:verify` |
+| ListReferenceValues | `GET /api/v1/attestation/reference-values` | `quicbaas_attestation_v1_AttestationService_ListReferenceValues` | `attestation:verify` |
+| DeleteReferenceValues | `DELETE /api/v1/attestation/reference-values/{name}` → 204 | `quicbaas_attestation_v1_AttestationService_DeleteReferenceValues` | `attestation:provision` |
+| AppraiseQuote | `POST /api/v1/attestation/appraise-quote` | `quicbaas_attestation_v1_AttestationService_AppraiseQuote` | `attestation:verify` |
 
 `VerifyImageSignature` is an SDK method only. It turns an `ImageEndorsement`
 (digest, signature, signer chain) into a `Verify` call, so it works on every
@@ -79,15 +79,10 @@ answer reports `valid`, `chain_valid`, `signature_valid`, `freshness_valid`,
 only when that check was made and passed. `verify-chain` answers
 `valid` and `reason`.
 
-The MCP tools take a smaller, flat set of arguments:
-
-- `quicbaas_attestation_verify`: `chain_pem` is one PEM bundle, leaf first. There is
-  no `options` object: `check_freshness` and `allow_self_signed` are arguments, and
-  `nonce` is also the expected nonce. Freshness is checked only when
-  `check_freshness` is true. The tool takes no PCR values, extra trust anchors or
-  freshness window.
-- `quicbaas_attestation_verify_chain`: `chain_pem`, `format` and `allow_self_signed`.
-- `quicbaas_attestation_attest_container`: no `nonce`.
+The MCP tools are derived from the gRPC methods. Arguments and results are the
+gRPC messages in protobuf JSON form: field names are camelCase, every byte
+field, PEM included, is base64, and `pcrs` is an object that maps a PCR index to
+base64.
 
 ### Endorsement kinds
 

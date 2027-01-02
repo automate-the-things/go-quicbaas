@@ -632,7 +632,7 @@ quicbaas sdlc worker-image refresh --wait   # follows it; non-zero unless curren
 |---|---|---|
 | REST / QUIC | `GET /api/v1/sdlc/worker-image` | `POST /api/v1/sdlc/worker-image/refresh` (202) |
 | gRPC / Unix | `SDLCService/GetWorkerImageStatus` | `SDLCService/RefreshWorkerImage` |
-| MCP | `quicbaas_sdlc_worker_image` | `quicbaas_sdlc_worker_image_refresh` |
+| MCP | `quicbaas_sdlc_v1_SDLCService_GetWorkerImageStatus` | `quicbaas_sdlc_v1_SDLCService_RefreshWorkerImage` |
 | Go SDK, embedded included | `client.SDLC().WorkerImageStatus(ctx)` | `client.SDLC().RefreshWorkerImage(ctx)` |
 
 These are **host verbs**: they take no tenant and need the cross-tenant

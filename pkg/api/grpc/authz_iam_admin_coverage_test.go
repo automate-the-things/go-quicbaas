@@ -27,6 +27,13 @@ import (
 // permission golden.
 var iamRESTTwinRoutes = map[string]string{
 	"/quicbaas.iam.v1.IAMService/ApproveUser":               "POST /api/v1/iam/users/{user_id}/approve",
+	"/quicbaas.iam.v1.IAMService/CreateRole":                "POST /api/v1/tenants/{tenant_id}/roles/",
+	"/quicbaas.iam.v1.IAMService/GetRole":                   "GET /api/v1/tenants/{tenant_id}/roles/{role_id}",
+	"/quicbaas.iam.v1.IAMService/UpdateRole":                "PUT /api/v1/tenants/{tenant_id}/roles/{role_id}",
+	"/quicbaas.iam.v1.IAMService/DeleteRole":                "DELETE /api/v1/tenants/{tenant_id}/roles/{role_id}",
+	"/quicbaas.iam.v1.IAMService/ListRoles":                 "GET /api/v1/tenants/{tenant_id}/roles/",
+	"/quicbaas.iam.v1.IAMService/AssignRole":                "POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles",
+	"/quicbaas.iam.v1.IAMService/RevokeRole":                "DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role}",
 	"/quicbaas.iam.v1.IAMService/CreateUser":                "POST /api/v1/tenants/{tenant_id}/users/",
 	"/quicbaas.iam.v1.IAMService/UpdateUser":                "PUT /api/v1/tenants/{tenant_id}/users/{user_id}",
 	"/quicbaas.iam.v1.IAMService/GetUser":                   "GET /api/v1/tenants/{tenant_id}/users/{user_id}",

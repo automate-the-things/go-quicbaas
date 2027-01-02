@@ -24,7 +24,7 @@
 // The load-bearing detail is the CREDENTIAL bytes. qrdb indexes a factor by
 // (type, credential) and derives the storage key with
 // pkg/service.lookupKeyFor: SHA-256 of the credential blob for mtls / piv, and
-// the credential blob verbatim for fido2 (it is already a credential ID). Get
+// the credential blob verbatim for fido2 (the raw credential ID). Get
 // this wrong and enrollment "succeeds" while producing a credential that can
 // never authenticate anyone — worse than no factor at all, because the
 // operator believes they have one.
@@ -34,6 +34,7 @@ package server
 import (
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/pem"
 	"log/slog"
 
@@ -155,10 +156,12 @@ func (p *adminFactorPersister) PersistAdminFactor(
 // login path PRESENTS, which is why the derivation lives next to a citation of
 // that path rather than being chosen here.
 //
-//   - fido2: the base64url credential ID from the enrollment metadata, stored
-//     verbatim because qrdb does not digest fido2 keys — they are already IDs —
-//     and the same encoding is what a login assertion reduces to. No
-//     certificate is involved, so there is no secondary credential.
+//   - fido2: the raw credential ID, decoded from the base64url credential_id
+//     in the enrollment metadata. qrdb does not digest fido2 keys (they are
+//     already IDs), the login prover presents the raw id as its lookup key,
+//     and go-xkms's WebAuthn verifier compares the raw id it verified with
+//     this credential. No certificate is involved, so there is no secondary
+//     credential.
 //   - piv:   digests over the enrolled CERTIFICATE, plus the certificate itself
 //     in metadata. See pivAdminFactorRecord for which digest is which and why
 //     none of the three is optional.
@@ -179,9 +182,16 @@ func adminFactorRecord(
 				Reason: "enrollment carries no credential_id; the passkey could never be looked up at login",
 			}
 		}
-		// A FIDO2 lookup key is the credential ID verbatim; qrdb does not
-		// digest it, and there is no certificate to derive anything else from.
-		return []byte(credentialID), nil, enrollment.Metadata, nil
+		// A FIDO2 lookup key is the raw credential ID; qrdb does not digest
+		// it, and there is no certificate to derive anything else from.
+		raw, decErr := base64.RawURLEncoding.DecodeString(credentialID)
+		if decErr != nil || len(raw) == 0 {
+			return nil, nil, nil, &AdminFactorCredentialError{
+				Factor: factor.String(),
+				Reason: "enrollment credential_id is not a base64url credential id",
+			}
+		}
+		return raw, nil, enrollment.Metadata, nil
 	default:
 		return pivAdminFactorRecord(factor, enrollment)
 	}

@@ -16,6 +16,7 @@ package quicbaas
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"slices"
@@ -55,7 +56,9 @@ func certFactor(kind, der string) *AuthFactorEnrollRequest {
 	}
 }
 
-// fido2Factor is a fido2 enrollment request for the lifecycle subject.
+// fido2Factor is a fido2 enrollment request for the lifecycle subject. The
+// credential id is the raw id the factor is stored and looked up under; the
+// request carries it base64url-encoded, as a WebAuthn client reports it.
 func fido2Factor(credentialID, aaguid string) *AuthFactorEnrollRequest {
 	return &AuthFactorEnrollRequest{
 		FactorName: "fido2",
@@ -63,7 +66,7 @@ func fido2Factor(credentialID, aaguid string) *AuthFactorEnrollRequest {
 		TenantID:   lifecycleTenant,
 		MethodParams: map[string]any{
 			"label":         "fido2-" + credentialID,
-			"credential_id": credentialID,
+			"credential_id": base64.RawURLEncoding.EncodeToString([]byte(credentialID)),
 			"aaguid":        aaguid,
 		},
 	}

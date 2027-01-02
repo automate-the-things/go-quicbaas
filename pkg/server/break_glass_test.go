@@ -67,7 +67,7 @@ func writeBootstrapPIVCert(t *testing.T) (path, thumbprint string) {
 // guarantee that local break-glass never depends on federation: the bootstrap
 // path and cert-recognition path never touch iamComponents.federationManager.
 func TestBreakGlass_LocalFactorLoginWithFederationUnconfigured(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Auth.AllowPasswordAuth = false
 	srv.config.Auth.InsecureDevMode = false
 
@@ -157,7 +157,7 @@ var _ iam.FederationManager = unreachableFederationManager{}
 // bootstrap + cert-recognition path never invokes the federation manager, the
 // simulated outage is invisible to control-plane login.
 func TestBreakGlass_LocalFactorLoginWithIdPUnreachable(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Auth.AllowPasswordAuth = false
 	srv.config.Auth.InsecureDevMode = false
 
@@ -191,7 +191,7 @@ func TestBreakGlass_LocalFactorLoginWithIdPUnreachable(t *testing.T) {
 // barrier at all, and admin resolution still succeeds — exactly the
 // pre-unseal control-plane condition.
 func TestBreakGlass_CertLoginBeforeBarrierUnseal(t *testing.T) {
-	srv := withTempServer(t)
+	srv := withTempServerCA(t)
 	srv.config.Auth.AllowPasswordAuth = false
 	srv.config.Auth.InsecureDevMode = false
 

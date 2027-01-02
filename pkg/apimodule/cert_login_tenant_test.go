@@ -31,6 +31,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
 const (
@@ -45,7 +46,7 @@ type tenantProbeModule struct {
 	recordingModule
 }
 
-func (m *tenantProbeModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+func (m *tenantProbeModule) RegisterHTTP(r *qrdbsdkserver.ModuleHTTPRegistrar) {
 	probe := func(w http.ResponseWriter, req *http.Request) {
 		tenant, ok := qrdbsdk.TenantFromContext(req.Context())
 		if !ok {
@@ -90,8 +91,11 @@ func certLoginRouterWith(t *testing.T, trustDomain string, revocation qrdbsdk.Re
 	hosted, err := NewCertLoginTenantModule(&tenantProbeModule{}, trustDomain, XKMSCertLoginRoutes, revocation)
 	require.NoError(t, err)
 	router := chi.NewRouter()
-	hosted.RegisterHTTP(qrdbsdk.NewModuleHTTPRegistrar(router,
+	hosted.RegisterHTTP(qrdbsdkserver.NewModuleHTTPRegistrar(router,
 		func(method, pattern string, _ qrdbsdk.Permission, h http.HandlerFunc) {
+			router.MethodFunc(method, pattern, h)
+		},
+		func(method, pattern string, h http.HandlerFunc) {
 			router.MethodFunc(method, pattern, h)
 		},
 		func(method, pattern string, h http.HandlerFunc) {
@@ -101,13 +105,13 @@ func certLoginRouterWith(t *testing.T, trustDomain string, revocation qrdbsdk.Re
 	return router
 }
 
-// verifiedLeaf returns TLS state whose verified chain is a leaf carrying
-// spiffeID as its URI SAN.
+// verifiedLeaf returns TLS state whose verified chain is a leaf naming the
+// acme tenant as its subject OU and carrying spiffeID as its URI SAN.
 func verifiedLeaf(t *testing.T, spiffeID string) *tls.ConnectionState {
 	t.Helper()
 	uri, err := url.Parse(spiffeID)
 	require.NoError(t, err)
-	leaf := &x509.Certificate{Subject: pkix.Name{CommonName: "admin"}, URIs: []*url.URL{uri}}
+	leaf := &x509.Certificate{Subject: pkix.Name{CommonName: "admin", OrganizationalUnit: []string{"acme"}}, URIs: []*url.URL{uri}}
 	return &tls.ConnectionState{VerifiedChains: [][]*x509.Certificate{{leaf}}}
 }
 
@@ -121,7 +125,7 @@ func serveCertLogin(router http.Handler, path string, state *tls.ConnectionState
 
 func TestCertLoginTenantModule_BindsTheTenantTheSANNames(t *testing.T) {
 	router := certLoginRouter(t, fixtureTrustDomain)
-	state := verifiedLeaf(t, "spiffe://"+fixtureTrustDomain+"/tenant/acme/user/admin")
+	state := verifiedLeaf(t, "spiffe://acme/user/admin")
 
 	rec := serveCertLogin(router, certLoginRoute, state)
 
@@ -131,7 +135,7 @@ func TestCertLoginTenantModule_BindsTheTenantTheSANNames(t *testing.T) {
 
 func TestCertLoginTenantModule_RefusesAForeignTrustDomain(t *testing.T) {
 	router := certLoginRouter(t, fixtureTrustDomain)
-	state := verifiedLeaf(t, "spiffe://other.example/tenant/acme/user/admin")
+	state := verifiedLeaf(t, "spiffe://other.example/user/admin")
 
 	rec := serveCertLogin(router, certLoginRoute, state)
 
@@ -152,7 +156,7 @@ func TestCertLoginTenantModule_RefusesAnOUNamingAnotherTenant(t *testing.T) {
 }
 
 func TestCertLoginTenantModule_RefusesARevokedCertificate(t *testing.T) {
-	tenantSAN := "spiffe://" + fixtureTrustDomain + "/tenant/acme/user/admin"
+	tenantSAN := "spiffe://acme/user/admin"
 	for _, trustDomain := range []string{fixtureTrustDomain, ""} {
 		t.Run("trust domain "+trustDomain, func(t *testing.T) {
 			revocation := &revocationAnswer{revoked: true}
@@ -169,7 +173,7 @@ func TestCertLoginTenantModule_RefusesARevokedCertificate(t *testing.T) {
 
 func TestCertLoginTenantModule_FailsClosedWhenRevocationLookupFails(t *testing.T) {
 	revocation := &revocationAnswer{err: errRevocationLookup}
-	state := verifiedLeaf(t, "spiffe://"+fixtureTrustDomain+"/tenant/acme/user/admin")
+	state := verifiedLeaf(t, "spiffe://acme/user/admin")
 
 	rec := serveCertLogin(certLoginRouterWith(t, fixtureTrustDomain, revocation), certLoginRoute, state)
 
@@ -179,7 +183,7 @@ func TestCertLoginTenantModule_FailsClosedWhenRevocationLookupFails(t *testing.T
 
 func TestCertLoginTenantModule_ChecksRevocationOnlyOnCertLoginRoutes(t *testing.T) {
 	revocation := &revocationAnswer{revoked: true}
-	state := verifiedLeaf(t, "spiffe://"+fixtureTrustDomain+"/tenant/acme/user/admin")
+	state := verifiedLeaf(t, "spiffe://acme/user/admin")
 
 	rec := serveCertLogin(certLoginRouterWith(t, fixtureTrustDomain, revocation), otherPublic, state)
 
@@ -188,7 +192,7 @@ func TestCertLoginTenantModule_ChecksRevocationOnlyOnCertLoginRoutes(t *testing.
 }
 
 func TestCertLoginTenantModule_PassesThrough(t *testing.T) {
-	tenantSAN := "spiffe://" + fixtureTrustDomain + "/tenant/acme/user/admin"
+	tenantSAN := "spiffe://acme/user/admin"
 	tests := []struct {
 		name        string
 		trustDomain string
@@ -230,7 +234,7 @@ func TestNewCertLoginTenantModule_RejectsBadInput(t *testing.T) {
 		require.Nil(t, got)
 		var want *ModuleExtensionMissingError
 		require.ErrorAs(t, err, &want)
-		require.Equal(t, "ModuleMCPToolPermissioner", want.Extension)
+		require.Equal(t, "ModuleAuthFallback", want.Extension)
 	})
 }
 
@@ -241,9 +245,9 @@ func TestCertLoginTenantModule_ForwardsEveryOtherHook(t *testing.T) {
 
 	hosted.RegisterHTTP(nil)
 
-	lister, ok := hosted.(qrdbsdk.ModuleGRPCPublicMethodLister)
+	lister, ok := hosted.(qrdbsdkserver.ModuleGRPCPublicMethodLister)
 	require.True(t, ok)
 	assert.Equal(t, []string{"/pkg.Service/Method"}, lister.PublicGRPCMethods())
-	_, ok = hosted.(qrdbsdk.ModuleAuthFallback)
+	_, ok = hosted.(qrdbsdkserver.ModuleAuthFallback)
 	assert.True(t, ok)
 }

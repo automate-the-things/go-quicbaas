@@ -120,25 +120,12 @@ available stays sealed and logs an error that names it.
 
 ### Device backends
 
-The `avr` key backend talks to a device over a serial port and needs no build
-tag. `quicbaasd` supplies the serial port. A program that embeds the server
-through the Go SDK names the backend `quicbaas.KMSBackendAVR`, sets
-`KMSConfig.AVR` (`quicbaas.KMSAVRConfig`) and supplies the serial port with
-`quicbaas.SetAVRPortOpener`, because the SDK links none. Without a port the
-backend fails with `BackendConstructError`. The program reaches the
-device-backed `avr-device-id` key through the go-xkms service that `xkms.Get`
-returns once the server has started.
-
-| Key | Meaning |
-|---|---|
-| `kms.avr.device` | Serial device path, required |
-| `kms.avr.baud` | Baud rate, 115200 when 0 |
-| `kms.avr.key_cn` | Common name of the device key |
-| `kms.avr.request_timeout` | Limit for one request |
-
-See the
-[AVR device backend](https://github.com/automate-the-things/go-xkms/tree/main/docs/avr-device-backend)
-in go-xkms.
+No device adapter is composed today. go-xkms v0.67.0-alpha removed its AVR
+backend, so the trusted-firmware device backend (`avr`), its `kms.avr`
+configuration and its serial transport in `cmd/quicbaasd` went with it. The
+SDK links no device transport, so an adapter added later is composed in
+`cmd/quicbaasd`, never in `pkg/server`, which the SDK links as its embedded
+server.
 
 ## Sealed start
 

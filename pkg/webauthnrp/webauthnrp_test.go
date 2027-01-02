@@ -22,13 +22,14 @@ import (
 )
 
 func TestValidateRPID_AcceptsWhatTheRelyingPartyAccepts(t *testing.T) {
-	for _, rpID := range []string{"example.com", "auth.example.com", "localhost", "192.0.2.10"} {
+	for _, rpID := range []string{"example.com", "auth.example.com", "localhost"} {
 		assert.NoError(t, ValidateRPID(rpID), rpID)
 	}
 }
 
 func TestValidateRPID_RefusesWhatTheRelyingPartyRefuses(t *testing.T) {
-	for _, rpID := range []string{"", "https://example.com", "example.com:8443", "example.com/path"} {
+	// The relying party refuses an IP address: an rp_id is a domain.
+	for _, rpID := range []string{"", "https://example.com", "example.com:8443", "example.com/path", "192.0.2.10"} {
 		err := ValidateRPID(rpID)
 		var rpErr *RPIDError
 		require.True(t, errors.As(err, &rpErr), "%q: want *RPIDError, got %v", rpID, err)

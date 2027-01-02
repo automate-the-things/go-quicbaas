@@ -7,13 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
-	"github.com/jeremyhahn/go-quicbaas/pkg/interfaces"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
@@ -237,119 +235,6 @@ func TestExtendedGetInt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.expected, getInt(tc.args, tc.key))
 		})
-	}
-}
-
-func TestExtendedParseBool(t *testing.T) {
-	tests := []struct {
-		name         string
-		input        string
-		defaultValue bool
-		expected     bool
-	}{
-		{"true overrides default", "true", false, true},
-		{"false overrides default", "false", true, false},
-		{"empty uses default", "", true, true},
-		{"unparsable uses default", "bogus", false, false},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expected, parseBool(tc.input, tc.defaultValue))
-		})
-	}
-}
-
-func TestExtendedParseInt(t *testing.T) {
-	tests := []struct {
-		name         string
-		input        string
-		defaultValue int
-		expected     int
-	}{
-		{"number", "42", 0, 42},
-		{"empty uses default", "", 100, 100},
-		{"unparsable uses default", "abc", 50, 50},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expected, parseInt(tc.input, tc.defaultValue))
-			assert.Equal(t, int64(tc.expected), parseInt64(tc.input, int64(tc.defaultValue)))
-		})
-	}
-}
-
-func TestExtendedGetStringDefault(t *testing.T) {
-	tests := []struct {
-		name     string
-		args     map[string]interface{}
-		expected string
-	}{
-		{"value present", map[string]interface{}{"k": "value"}, "value"},
-		{"empty uses default", map[string]interface{}{"k": ""}, "default"},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.expected, getStringDefault(tc.args, "k", "default"))
-		})
-	}
-}
-
-func TestExtendedFormatParameterValue(t *testing.T) {
-	t.Run("full parameter", func(t *testing.T) {
-		exp := time.Now().Add(time.Hour)
-		p := &interfaces.ParameterValue{
-			Path:         "/app/config",
-			Value:        []byte("test-value"),
-			Type:         "string",
-			Description:  "test param",
-			Tags:         map[string]string{"env": "prod"},
-			IsEncrypted:  true,
-			KMSKeyID:     "key-1",
-			ExpiresAt:    &exp,
-			AuditEnabled: true,
-			CreatedBy:    "admin",
-			UpdatedBy:    "admin",
-		}
-		result := formatParameterValue(p)
-		assert.Equal(t, "/app/config", result["path"])
-		assert.Equal(t, "test-value", result["value"])
-		assert.Equal(t, "test param", result["description"])
-		assert.Contains(t, result, "tags")
-		assert.Contains(t, result, "kms_key_id")
-		assert.Contains(t, result, "expires_at")
-		assert.Contains(t, result, "created_by")
-		assert.Contains(t, result, "updated_by")
-	})
-
-	t.Run("minimal parameter", func(t *testing.T) {
-		p := &interfaces.ParameterValue{
-			Path: "/app/min",
-			Type: "string",
-		}
-		result := formatParameterValue(p)
-		assert.Equal(t, "/app/min", result["path"])
-		_, hasValue := result["value"]
-		assert.False(t, hasValue)
-		_, hasTags := result["tags"]
-		assert.False(t, hasTags)
-	})
-}
-
-func TestExtendedFormatParameterResponse(t *testing.T) {
-	p := &interfaces.ParameterValue{
-		Path:  "/app/test",
-		Value: []byte("test"),
-		Type:  "string",
-	}
-	result := formatParameterResponse(p, time.Now().Format(time.RFC3339))
-	// Result contains "parameter" key with nested data
-	assert.Contains(t, result, "parameter")
-	if param, ok := result["parameter"].(map[string]interface{}); ok {
-		assert.Contains(t, param, "path")
-		assert.Contains(t, param, "type")
 	}
 }
 

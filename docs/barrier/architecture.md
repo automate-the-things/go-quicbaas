@@ -100,23 +100,18 @@ Rejected alternatives:
 Each transport maps each operation to one permission and denies an operation
 with no mapping. The permissions are the same on `/api/v1`, on the QuicBaaS gRPC
 services and on MCP. go-qrdb's own `/v1/barrier` routes and
-`qrdb.v1.QRDBService` name `seal:*` permissions for status, initialize, unseal
+`qrdb.v1.QRDBService` name `seal:*` permissions for status, unseal
 and seal; see [api.md](api.md#transport-matrix).
 
 | Operation | Permission |
 |-----------|------------|
 | status | `tenant_barrier:status` |
-| initialize | `tenant_barrier:init` |
 | unseal | `tenant_barrier:unseal` |
 | seal | `tenant_barrier:seal` |
 | enable-encryption (system) | `seal:enable_encryption` |
 | enable-encryption (tenant) | `tenant_barrier:enable_encryption` |
-| unseal-share / unseal-shares | `barrier:unseal-share` |
-| rekey | `seal:rekey` |
 | recovery generate / delete | `seal:generate_recovery` |
-| recovery recover | `seal:recover_with_keys` |
 | recovery status | `seal:status` |
-| root-token | `seal:bootstrap` |
 
 The maps are `pkg/api/grpc/authz_mapping.go`, `pkg/api/mcp/authz_qrdb.go` and
 `pkg/api/rest/routes_permissions_generated.go`. MCP has no prefix rule for

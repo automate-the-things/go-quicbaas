@@ -1474,7 +1474,7 @@ const (
 // A value that carries the key inline (a literal or a reference with no
 // scheme) fails as AUDIT_SIGN_KEY_INLINE: its Raw is the key, which the
 // sealed copy would keep in plain memory.
-func sealSignKey(src *secret.SecretValue) (*secret.SecretValue, error) {
+func sealSignKey(ctx context.Context, src *secret.SecretValue) (*secret.SecretValue, error) {
 	required := &AuditError{
 		Code:    ErrCodeAuditSignKeyRequired,
 		Message: "sign_key is required when sign_logs is enabled",
@@ -1484,7 +1484,7 @@ func sealSignKey(src *secret.SecretValue) (*secret.SecretValue, error) {
 	}
 
 	var sealed *secret.SecretValue
-	err := src.WithBytes(func(key []byte) error {
+	err := src.WithBytes(ctx, func(key []byte) error {
 		if len(key) == 0 {
 			return required
 		}
@@ -1497,7 +1497,7 @@ func sealSignKey(src *secret.SecretValue) (*secret.SecretValue, error) {
 		if len(key) < MinAuditSignKeyLen {
 			return newSignKeyTooShortError(len(key))
 		}
-		v, err := secret.NewSecretValue(src.Raw, key, src.Strategy)
+		v, err := secret.NewSecretValue(ctx, src.Raw, key, src.Strategy)
 		if err != nil {
 			return &AuditError{
 				Code:    ErrCodeAuditSignKeyRequired,
@@ -1568,7 +1568,7 @@ func NewAuditLogger(cfg *AuditConfig, log *logger.Logger) (*AuditLogger, error) 
 
 	// Setup signing key for tamper-proof logging
 	if cfg.SignLogs {
-		key, err := sealSignKey(cfg.SignKey)
+		key, err := sealSignKey(context.Background(), cfg.SignKey)
 		if err != nil {
 			return nil, err
 		}
@@ -1664,7 +1664,7 @@ func (al *AuditLogger) Log(ctx context.Context, event *AuditEvent) error {
 
 	// Sign the event for tamper-proof logging
 	if al.config.SignLogs {
-		sig, err := al.signEvent(event)
+		sig, err := al.signEvent(ctx, event)
 		if err != nil {
 			return &AuditError{
 				Code:    ErrCodeAuditEventSign,
@@ -2066,7 +2066,7 @@ func auditSignPayload(event *AuditEvent) []byte {
 
 // signEvent creates an HMAC signature over every persisted field of the
 // audit event (see auditSignPayload).
-func (al *AuditLogger) signEvent(event *AuditEvent) (string, error) {
+func (al *AuditLogger) signEvent(ctx context.Context, event *AuditEvent) (string, error) {
 	data := auditSignPayload(event)
 
 	// The key is opened only for this HMAC, in mlocked memory, and the
@@ -2076,7 +2076,7 @@ func (al *AuditLogger) signEvent(event *AuditEvent) (string, error) {
 		return "", newSignKeyTooShortError(0)
 	}
 	var sig string
-	err := al.signKey.WithBytes(func(key []byte) error {
+	err := al.signKey.WithBytes(ctx, func(key []byte) error {
 		// NewAuditLogger rejects short keys, so this only guards a logger
 		// built by other means or a key destroyed by Close. crypto/hmac
 		// panics on short keys in FIPS 140-only mode; a typed error keeps
@@ -2111,7 +2111,7 @@ func (al *AuditLogger) VerifySignature(event *AuditEvent) bool {
 
 	// mu orders this read of the key against Close destroying it.
 	al.mu.Lock()
-	expectedSig, err := al.signEvent(event)
+	expectedSig, err := al.signEvent(context.Background(), event)
 	al.mu.Unlock()
 	if err != nil {
 		return false

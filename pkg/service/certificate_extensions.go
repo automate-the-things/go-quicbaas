@@ -394,7 +394,7 @@ func (s *certificateService) IssueDeviceIdentity(ctx context.Context, req *Issue
 		return nil, err
 	}
 
-	tenantID, err := prepareTenantContext(ctx)
+	tenantID, err := caRequestTenant(ctx)
 	if err != nil {
 		return nil, err
 	}

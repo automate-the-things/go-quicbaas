@@ -10,14 +10,14 @@ The calls that turn text into vectors and manage the embedding providers.
 
 | Capability | SDK method | REST | gRPC and Unix socket | MCP tool | Embedded key | Permission |
 |---|---|---|---|---|---|---|
-| Embed one text | `GenerateEmbedding` | `POST /api/v1/embedding/generate` | `EmbeddingGenerate` | `quicbaas_embedding_generate` | `quicbaas.Embedding/GenerateEmbedding` | `embedding:embed` |
-| Embed many texts | `BatchGenerateEmbeddings` | `POST /api/v1/embedding/batch` | `EmbeddingBatchGenerate` | `quicbaas_embedding_batch` | `quicbaas.Embedding/BatchGenerateEmbeddings` | `embedding:embed` |
-| List providers | `ListProviders` | `GET /api/v1/embedding/providers` | `EmbeddingListProviders` | `quicbaas_embedding_list_providers` | `quicbaas.Embedding/ListProviders` | `embedding:list_models` |
-| Read one provider | `GetProviderInfo` | `GET /api/v1/embedding/providers/{provider}` | `EmbeddingGetProviderInfo` | `quicbaas_embedding_get_provider` | `quicbaas.Embedding/GetProviderInfo` | `embedding:list_models` |
-| Set the default provider | `SetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `EmbeddingSetDefaultProvider` | `quicbaas_embedding_set_default` | `quicbaas.Embedding/SetDefaultProvider` | `shared_state:manage` |
+| Embed one text | `GenerateEmbedding` | `POST /api/v1/embedding/generate` | `EmbeddingGenerate` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingGenerate` | `quicbaas.Embedding/GenerateEmbedding` | `embedding:embed` |
+| Embed many texts | `BatchGenerateEmbeddings` | `POST /api/v1/embedding/batch` | `EmbeddingBatchGenerate` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingBatchGenerate` | `quicbaas.Embedding/BatchGenerateEmbeddings` | `embedding:embed` |
+| List providers | `ListProviders` | `GET /api/v1/embedding/providers` | `EmbeddingListProviders` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingListProviders` | `quicbaas.Embedding/ListProviders` | `embedding:list_models` |
+| Read one provider | `GetProviderInfo` | `GET /api/v1/embedding/providers/{provider}` | `EmbeddingGetProviderInfo` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingGetProviderInfo` | `quicbaas.Embedding/GetProviderInfo` | `embedding:list_models` |
+| Set the default provider | `SetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `EmbeddingSetDefaultProvider` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingSetDefaultProvider` | `quicbaas.Embedding/SetDefaultProvider` | `shared_state:manage` |
 | Turn a provider on or off | `MISSING` | `PUT /api/v1/embedding/providers/{name}/status` | `MISSING` | `MISSING` | `MISSING` | `shared_state:manage` |
-| Read cache figures | `GetCacheStats` | `GET /api/v1/embedding/cache/stats` | `EmbeddingGetCacheStats` | `quicbaas_embedding_cache_stats` | `quicbaas.Embedding/GetCacheStats` | `embedding:list_models` |
-| Clear the cache (refused as not supported) | `ClearCache` | `DELETE /api/v1/embedding/cache` | `EmbeddingClearCache` | `quicbaas_embedding_cache_clear` | `quicbaas.Embedding/ClearCache` | `shared_state:manage` |
+| Read cache figures | `GetCacheStats` | `GET /api/v1/embedding/cache/stats` | `EmbeddingGetCacheStats` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingGetCacheStats` | `quicbaas.Embedding/GetCacheStats` | `embedding:list_models` |
+| Clear the cache (refused as not supported) | `ClearCache` | `DELETE /api/v1/embedding/cache` | `EmbeddingClearCache` | `quicbaas_embedding_v1_EmbeddingService_EmbeddingClearCache` | `quicbaas.Embedding/ClearCache` | `shared_state:manage` |
 
 - Only the system tenant's Security Officer holds `shared_state:manage`: these
   operations change state that every tenant shares.

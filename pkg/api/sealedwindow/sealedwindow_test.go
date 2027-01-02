@@ -22,15 +22,82 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsealedwindow "github.com/jeremyhahn/go-qrdb/pkg/api/sealedwindow"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 )
 
+// Documented differences from go-qrdb's canonical sealed-window allowlists.
+// go-quicbaas keeps its own verb set: it adds no route for the lower layer's
+// quorum-domain sealed-window verbs, and it keeps the probes it already
+// offers. Each entry carries the one-line reason; the drift tests below skip
+// exactly these entries and still compare everything else.
+const (
+	reasonNoQuorumRoute  = "go-quicbaas offers no route for the quorum round"
+	reasonNoClusterRoute = "go-quicbaas offers no route for the cluster unseal"
+	reasonNoClaimRoute   = "go-quicbaas offers no route for this officer claim path"
+	reasonKeptProbe      = "go-quicbaas keeps the probe it has"
+)
+
+// notOfferedREST are qrdb canonical REST entries go-quicbaas does not serve.
+var notOfferedREST = map[string]string{
+	"POST /v1/barrier/officers/{username}/claim/begin":             reasonNoClaimRoute,
+	"POST /v1/barrier/officers/{username}/claim/complete":          reasonNoClaimRoute,
+	"POST /v1/barrier/recovery/officers/{username}/claim/begin":    reasonNoClaimRoute,
+	"POST /v1/barrier/recovery/officers/{username}/claim/complete": reasonNoClaimRoute,
+	"/v1/barrier/quorum/begin":                                     reasonNoQuorumRoute,
+	"/v1/barrier/quorum/submit":                                    reasonNoQuorumRoute,
+	"/v1/barrier/cluster-unseal":                                   reasonNoClusterRoute,
+}
+
+// notOfferedGRPCTails are qrdb canonical gRPC tails go-quicbaas's verb table
+// does not carry.
+var notOfferedGRPCTails = map[string]string{
+	"BarrierQuorumBegin":   reasonNoQuorumRoute,
+	"BarrierQuorumSubmit":  reasonNoQuorumRoute,
+	"BarrierClusterUnseal": reasonNoClusterRoute,
+}
+
+// keptGRPCTails are go-quicbaas verb-table tails qrdb's allowlist dropped.
+var keptGRPCTails = map[string]string{
+	"Health":                    reasonKeptProbe,
+	"Status":                    reasonKeptProbe,
+	"CeremonyStatus":            reasonKeptProbe,
+	"BarrierOfficerClaimStatus": reasonKeptProbe,
+}
+
+// notOfferedQRDBQUIC are qrdb canonical native-QUIC methods the bridge
+// allowlist does not carry.
+var notOfferedQRDBQUIC = map[string]string{
+	"barrier.QuorumBegin":   reasonNoQuorumRoute,
+	"barrier.QuorumSubmit":  reasonNoQuorumRoute,
+	"barrier.ClusterUnseal": reasonNoClusterRoute,
+}
+
+// keptQRDBQUIC are bridge allowlist methods qrdb's allowlist dropped.
+var keptQRDBQUIC = map[string]string{
+	"barrier.OfficerClaimStatus": reasonKeptProbe,
+	"ceremony.Status":            reasonKeptProbe,
+	"admin.Health":               reasonKeptProbe,
+	"admin.Status":               reasonKeptProbe,
+}
+
+// notOfferedMCP are qrdb canonical MCP tools go-quicbaas does not serve.
+var notOfferedMCP = map[string]string{
+	"qrdb_barrier_quorum_begin":   reasonNoQuorumRoute,
+	"qrdb_barrier_quorum_submit":  reasonNoQuorumRoute,
+	"qrdb_barrier_cluster_unseal": reasonNoClusterRoute,
+}
+
+// keptMCP are go-quicbaas MCP allowlist tools qrdb's allowlist dropped.
+var keptMCP = map[string]string{
+	"qrdb_ceremony_status":              reasonKeptProbe,
+	"qrdb_barrier_officer_claim_status": reasonKeptProbe,
+}
+
 // TestTable_EveryVerbPresent asserts every canonical verb has a Table entry
-// and the verb count is go-qrdb's canonical 27-verb table (v0.25) plus
-// quicbaas's two documented divergences: the ceremony officer list (a
-// quicbaas extra) and the strictly excluded external officer enrollment.
+// and the verb count is go-quicbaas's own verb set: the verbs it serves after
+// go-qrdb removed the share-based barrier and ceremony operations.
 func TestTable_EveryVerbPresent(t *testing.T) {
-	require.Len(t, Verbs, 29, "verb set must be qrdb's 27-verb table plus quicbaas's two documented divergences")
+	require.Len(t, Verbs, 17, "verb set must be go-quicbaas's own 17 verbs")
 	seen := make(map[Verb]struct{}, len(Verbs))
 	for _, v := range Verbs {
 		_, dup := seen[v]
@@ -68,7 +135,12 @@ func TestRESTAllowlist_NoDriftFromQRDB(t *testing.T) {
 	excludedPaths["/v1/init/"] = struct{}{}
 	excludedPaths["/api/v1/init/"] = struct{}{}
 
-	for _, canonical := range qrdbsdk.SealedWindowRESTAllowlist() {
+	for _, canonical := range qrdbsdkserver.SealedWindowRESTAllowlist() {
+		if _, skip := notOfferedREST[canonical]; skip {
+			_, present := ours[canonical]
+			assert.False(t, present, "REST entry %q is documented as not offered", canonical)
+			continue
+		}
 		if canonical == "/v1/cluster/" {
 			_, ok := ours["/api/v1/cluster/secret"]
 			assert.True(t, ok, "quicbaas substitution for qrdb %q missing", canonical)
@@ -134,9 +206,14 @@ func TestGRPCAllowlist_NoDriftFromQRDB(t *testing.T) {
 	// genuine drift is still caught.
 	excludedTails := excludedGRPCTails()
 	canonical := make(map[string]struct{})
-	for _, m := range qrdbsdk.GRPCSealedWindowAllowlist {
+	for _, m := range qrdbsdkserver.GRPCSealedWindowAllowlist {
 		tail := methodTail(m)
 		canonical[tail] = struct{}{}
+		if _, skip := notOfferedGRPCTails[tail]; skip {
+			_, present := ours[tail]
+			assert.False(t, present, "gRPC tail %q is documented as not offered", tail)
+			continue
+		}
 		if _, strict := excludedTails[tail]; strict {
 			_, present := ours[tail]
 			assert.False(t, present,
@@ -149,6 +226,9 @@ func TestGRPCAllowlist_NoDriftFromQRDB(t *testing.T) {
 
 	extras := map[string]struct{}{
 		"CeremonyListOfficers": {},
+	}
+	for tail := range keptGRPCTails {
+		extras[tail] = struct{}{}
 	}
 	for m := range ours {
 		if _, ok := canonical[m]; ok {
@@ -180,7 +260,7 @@ func TestGRPCFullMethodAllowlist_ServicePinned(t *testing.T) {
 	// exclusions quicbaas deliberately withholds (qrdb keeps them; quicbaas
 	// does not — see StrictCeremonyExclusions).
 	excludedTails := excludedGRPCTails()
-	for _, m := range qrdbsdk.GRPCSealedWindowAllowlist {
+	for _, m := range qrdbsdkserver.GRPCSealedWindowAllowlist {
 		_, ok := set[m]
 		if _, strict := excludedTails[methodTail(m)]; strict {
 			assert.False(t, ok,
@@ -209,7 +289,6 @@ func TestGRPCFullMethodAllowlist_ServicePinned(t *testing.T) {
 	for _, m := range []string{
 		"/quicbaas.ceremony.v1.Ceremony/CeremonyInitialize",
 		"/quicbaas.ceremony.v1.Ceremony/CeremonySignCSR",
-		"/quicbaas.ceremony.v1.Ceremony/CeremonyEnrollExternalOfficer",
 	} {
 		_, ok := set[m]
 		assert.False(t, ok, "strictly excluded ceremony mirror %q must NOT be reachable through the sealed window", m)
@@ -267,7 +346,12 @@ func TestQRDBQUICAllowlist_NoDriftFromQRDB(t *testing.T) {
 		}
 	}
 
-	for m := range qrdbsdk.QUICSealedWindowAllowlist {
+	for m := range qrdbsdkserver.QUICSealedWindowAllowlist {
+		if _, skip := notOfferedQRDBQUIC[m]; skip {
+			_, present := ours[m]
+			assert.False(t, present, "qrdb-quic method %q is documented as not offered", m)
+			continue
+		}
 		if _, strict := excluded[m]; strict {
 			_, present := ours[m]
 			assert.False(t, present,
@@ -282,8 +366,9 @@ func TestQRDBQUICAllowlist_NoDriftFromQRDB(t *testing.T) {
 	// the one quicbaas-only entry — except that the strict model excludes it,
 	// leaving no extras at all.
 	for m := range ours {
-		_, ok := qrdbsdk.QUICSealedWindowAllowlist[m]
-		assert.True(t, ok, "unexpected quicbaas-only qrdb-quic bridge allowlist method %q", m)
+		_, ok := qrdbsdkserver.QUICSealedWindowAllowlist[m]
+		_, kept := keptQRDBQUIC[m]
+		assert.True(t, ok || kept, "unexpected quicbaas-only qrdb-quic bridge allowlist method %q", m)
 	}
 }
 
@@ -292,7 +377,7 @@ func TestQRDBQUICAllowlist_NoDriftFromQRDB(t *testing.T) {
 // extras are exactly the documented quicbaas-native tool names.
 func TestMCPAllowlist_NoDriftFromQRDB(t *testing.T) {
 	ours := MCPAllowlist()
-	canonical := qrdbsdk.MCPSealedWindowAllowlist
+	canonical := qrdbsdkserver.MCPSealedWindowAllowlist
 
 	// As on every other transport, the trust-minting ceremony verbs are
 	// withheld (StrictCeremonyExclusions).
@@ -309,6 +394,11 @@ func TestMCPAllowlist_NoDriftFromQRDB(t *testing.T) {
 		if tool == "qrdb_health" || tool == "qrdb_status" {
 			continue
 		}
+		if _, skip := notOfferedMCP[tool]; skip {
+			_, present := ours[tool]
+			assert.False(t, present, "MCP tool %q is documented as not offered", tool)
+			continue
+		}
 		if _, strict := excluded[tool]; strict {
 			_, present := ours[tool]
 			assert.False(t, present,
@@ -321,6 +411,9 @@ func TestMCPAllowlist_NoDriftFromQRDB(t *testing.T) {
 
 	extras := map[string]struct{}{
 		"quicbaas_ceremony_list_officers": {},
+	}
+	for tool := range keptMCP {
+		extras[tool] = struct{}{}
 	}
 	for tool := range ours {
 		if _, ok := canonical[tool]; ok {
@@ -424,17 +517,8 @@ func TestRESTAllowlist_ExactSet(t *testing.T) {
 		"/v1/barrier/status",
 		"/api/v1/barrier/status",
 		"/v1/barrier/initialize",
-		"/api/v1/barrier/initialize",
 		"/v1/barrier/unseal",
 		"/api/v1/barrier/unseal",
-		"/v1/barrier/shamir/unseal-share",
-		"/api/v1/barrier/shamir/unseal-share",
-		"/v1/barrier/shamir/unseal-shares",
-		"/api/v1/barrier/shamir/unseal-shares",
-		"/v1/barrier/recovery/recover",
-		"/api/v1/barrier/recovery/recover",
-		"/v1/barrier/root-token",
-		"/api/v1/barrier/root-token",
 
 		// Officer / custodian registries.
 		"POST /v1/barrier/officers",
@@ -450,17 +534,6 @@ func TestRESTAllowlist_ExactSet(t *testing.T) {
 		// absent by StrictCeremonyExclusions.
 		"/v1/ceremony/status",
 		"/api/v1/init/status",
-		"/v1/ceremony/claim-cert/begin",
-		"/api/v1/init/claim-cert/begin",
-		"/v1/ceremony/claim-cert/complete",
-		"/api/v1/init/claim-cert/complete",
-		"/v1/ceremony/officer-share/begin",
-		"/api/v1/init/officer-share/begin",
-		"/v1/ceremony/officer-share/complete",
-		"/api/v1/init/officer-share/complete",
-		"/v1/ceremony/claim-share/begin",
-		"/v1/ceremony/claim-share/complete",
-		"/v1/barrier/unseal-share",
 
 		// RESTExtra: first-touch trust bootstrap and the cluster peer
 		// key-transport receiver.
@@ -554,9 +627,6 @@ func TestQUICAllowlist_HealthAndUnsealFlow(t *testing.T) {
 		{Opcode: opBarrier, SubOp: subBarrierStatus},
 		{Opcode: opBarrier, SubOp: subBarrierInitialize},
 		{Opcode: opBarrier, SubOp: subBarrierUnseal},
-		{Opcode: opBarrier, SubOp: subBarrierShamirUnsealShare},
-		{Opcode: opBarrier, SubOp: subBarrierShamirUnsealShares},
-		{Opcode: opBarrier, SubOp: subBarrierRootToken},
 		{Opcode: opCeremony, SubOp: subCeremonyStatus},
 	}
 	for _, op := range expected {
@@ -570,7 +640,6 @@ func TestQUICAllowlist_HealthAndUnsealFlow(t *testing.T) {
 	for _, op := range []QUICOp{
 		{Opcode: opCeremony, SubOp: subCeremonyInitialize},
 		{Opcode: opCeremony, SubOp: subCeremonySignCSR},
-		{Opcode: opCeremony, SubOp: subCeremonyEnrollExternalOfficer},
 	} {
 		_, ok := quic[op]
 		assert.False(t, ok,
@@ -601,15 +670,9 @@ func TestGRPCAllowlist_Deduplicated(t *testing.T) {
 // happen.
 func TestPreOperationalOnlyFlags(t *testing.T) {
 	want := map[Verb]bool{
-		VerbOfficerRegister:              true,
-		VerbRecoveryOfficerRegister:      true,
-		VerbCeremonyStatus:               true,
-		VerbCeremonyClaimCertBegin:       true,
-		VerbCeremonyClaimCertComplete:    true,
-		VerbCeremonyOfficerShareBegin:    true,
-		VerbCeremonyOfficerShareComplete: true,
-		VerbCeremonyClaimShareBegin:      true,
-		VerbCeremonyClaimShareEnd:        true,
+		VerbOfficerRegister:         true,
+		VerbRecoveryOfficerRegister: true,
+		VerbCeremonyStatus:          true,
 	}
 	for _, v := range Verbs {
 		assert.Equalf(t, want[v], Table[v].PreOperationalOnly,

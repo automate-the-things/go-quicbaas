@@ -13,7 +13,7 @@ program that embeds the server are in [user.md](user.md).
 |---|---|---|
 | KMS service | QuicBaaS | [KMS](../kms/api.md) |
 | Certificate authority, ACME | QuicBaaS and go-xkms | [Certificate authority](../certificate-authority/api.md) |
-| Barrier: status, initialize, unseal, seal, rekey | go-qrdb's service on this server. The REST routes under `/api/v1/barrier/` are QuicBaaS's and pass each call to it | [Barrier](../barrier/api.md) |
+| Barrier: status, unseal, seal, recovery | go-qrdb's service on this server. The REST routes under `/api/v1/barrier/` are QuicBaaS's and pass each call to it | [Barrier](../barrier/api.md) |
 | Ceremonies and first boot | go-qrdb's service. QuicBaaS serves its own `/api/v1/init/` routes only on the listener that runs while the barrier is sealed | [Bootstrap](../bootstrap/api.md) |
 | Named credentials | go-qrdb | [Credentials](../credentials/api.md) |
 | Attestation | QuicBaaS | [Attestation](../attestation/api.md) |
@@ -53,7 +53,7 @@ it has the same routes.
 
 | Call | Route | Permission |
 |---|---|---|
-| List or store certificates | `GET`, `POST /api/v1/xkms/certs` | `certs:list`, `certs:generate` |
+| List or store certificates | `GET`, `POST /api/v1/xkms/certs` | `certs:list`, `certs:issue` |
 | Get a certificate, or check that it exists | `GET`, `HEAD /api/v1/xkms/certs/{id}` | `certs:read` |
 | Delete a certificate | `DELETE /api/v1/xkms/certs/{id}` | `certs:revoke` |
 
@@ -66,8 +66,8 @@ it has the same routes.
 | CA chain | `GET /api/v1/xkms/ca/bundle` | `xkms_ca_getBundle` | `ca:read` |
 | CA certificate | `GET /api/v1/xkms/ca/cert` | `xkms_ca_getCert` | `ca:read` |
 | Trust for node links | `GET /api/v1/xkms/ca/node-link-trust` | none | `ca:read` |
-| Issue a certificate | `POST /api/v1/xkms/ca/issue` | `xkms_ca_issueCert` | `certs:generate` |
-| Sign a CSR | `POST /api/v1/xkms/ca/sign` | `xkms_ca_signCSR` | `certs:generate` |
+| Issue a certificate | `POST /api/v1/xkms/ca/issue` | `xkms_ca_issueCert` | `certs:issue` |
+| Sign a CSR | `POST /api/v1/xkms/ca/sign` | `xkms_ca_signCSR` | `certs:issue` |
 | Revoke | `POST /api/v1/xkms/ca/revoke` | `xkms_ca_revokeCert` | `certs:revoke` |
 | Create a CRL | `POST /api/v1/xkms/ca/crl` | `xkms_ca_generateCRL` | `certs:revoke` |
 | Is a serial revoked | `GET /api/v1/xkms/ca/revoked/{serial}` | `xkms_ca_isRevoked` | `certs:read` |

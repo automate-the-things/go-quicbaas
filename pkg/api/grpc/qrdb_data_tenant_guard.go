@@ -50,7 +50,6 @@ var qrdbRegistryDataMethods = map[string]bool{
 	// Transaction, batch
 	"/qrdb.v1.QRDBService/Transaction": true,
 	"/qrdb.v1.QRDBService/Batch":       true,
-	"/qrdb.v1.QRDBService/BatchImport": true,
 	// Index
 	"/qrdb.v1.QRDBService/IndexCreate": true,
 	"/qrdb.v1.QRDBService/IndexDrop":   true,
@@ -106,6 +105,7 @@ var qrdbTenantDEKMethods = map[string]bool{
 // explicit system binding (tenantctx.WithSystem) still passes.
 var qrdbVectorDataMethods = map[string]bool{
 	"/qrdb.v1.QRDBService/VectorCreateNamespace":       true,
+	"/qrdb.v1.QRDBService/VectorUpdateNamespace":       true,
 	"/qrdb.v1.QRDBService/VectorDeleteNamespace":       true,
 	"/qrdb.v1.QRDBService/VectorListNamespaces":        true,
 	"/qrdb.v1.QRDBService/VectorGetNamespaceInfo":      true,

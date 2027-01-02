@@ -19,6 +19,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbsdkserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	xkmstransport "github.com/jeremyhahn/go-xkms/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/apimodule"
@@ -72,11 +73,10 @@ const (
 // the node accepts. The module still checks the certificate or the passkey
 // assertion; this wrapper only replaces the tokens of a login it accepted.
 type xkmsLoginPlatformTokenModule struct {
-	qrdbsdk.ServiceModule
-	qrdbsdk.ModuleMCPToolPermissioner
-	qrdbsdk.ModuleGRPCPublicMethodLister
+	qrdbsdkserver.ServiceModule
+	qrdbsdkserver.ModuleGRPCPublicMethodLister
 
-	inner         qrdbsdk.ModuleAuthFallback
+	inner         qrdbsdkserver.ModuleAuthFallback
 	server        *Server
 	certRoutes    map[string]struct{}
 	passkeyRoutes map[string]struct{}
@@ -144,29 +144,24 @@ type xkmsLoginExchange struct {
 // of certRoutes (client certificate) or passkeyRoutes (go-xkms passkey)
 // answers with platform tokens issued by s's OIDC provider, and so that its
 // bearer fallback accepts platform tokens first.
-func newXKMSLoginPlatformTokenModule(s *Server, mod qrdbsdk.ServiceModule, certRoutes, passkeyRoutes []string) (qrdbsdk.ServiceModule, error) {
+func newXKMSLoginPlatformTokenModule(s *Server, mod qrdbsdkserver.ServiceModule, certRoutes, passkeyRoutes []string) (qrdbsdkserver.ServiceModule, error) {
 	if mod == nil {
 		return nil, &apimodule.NilModuleError{}
 	}
 	if s == nil {
 		return nil, &xkmsLoginPlatformTokenNilServerError{}
 	}
-	toolPermissions, ok := mod.(qrdbsdk.ModuleMCPToolPermissioner)
-	if !ok {
-		return nil, &apimodule.ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleMCPToolPermissioner"}
-	}
-	authFallback, ok := mod.(qrdbsdk.ModuleAuthFallback)
+	authFallback, ok := mod.(qrdbsdkserver.ModuleAuthFallback)
 	if !ok {
 		return nil, &apimodule.ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleAuthFallback"}
 	}
-	publicGRPC, ok := mod.(qrdbsdk.ModuleGRPCPublicMethodLister)
+	publicGRPC, ok := mod.(qrdbsdkserver.ModuleGRPCPublicMethodLister)
 	if !ok {
 		return nil, &apimodule.ModuleExtensionMissingError{Module: mod.Name(), Extension: "ModuleGRPCPublicMethodLister"}
 	}
 
 	return &xkmsLoginPlatformTokenModule{
 		ServiceModule:                mod,
-		ModuleMCPToolPermissioner:    toolPermissions,
 		ModuleGRPCPublicMethodLister: publicGRPC,
 		inner:                        authFallback,
 		server:                       s,
@@ -184,45 +179,52 @@ func routeSet(routes []string) map[string]struct{} {
 	return set
 }
 
-// RegisterHTTP registers the module's routes, wrapping the public login
-// routes named at construction with the platform-token exchange.
-func (m *xkmsLoginPlatformTokenModule) RegisterHTTP(r *qrdbsdk.ModuleHTTPRegistrar) {
+// RegisterHTTP registers the module's routes, wrapping the public and
+// optional-authentication login routes named at construction with the platform-token exchange.
+func (m *xkmsLoginPlatformTokenModule) RegisterHTTP(r *qrdbsdkserver.ModuleHTTPRegistrar) {
 	if r == nil {
 		return
 	}
-	bound := qrdbsdk.NewModuleHTTPRegistrar(
+	exchangeLogin := func(pattern string, h http.HandlerFunc) http.HandlerFunc {
+		h = m.wrapLifecycleRoute(pattern, h)
+		if _, ok := m.certRoutes[pattern]; ok {
+			// The module route exists only under allow_unattested, so
+			// these are the unattested claims of the quicbaas PIV login:
+			// amr mtls, no acr, and the explicit software attestation
+			// level of an admitted unattested certificate.
+			return m.exchangeLoginTokens(h, xkmsLoginExchange{
+				precheck:    hasPeerCertificate,
+				resolve:     resolveCertUser,
+				amr:         []string{"mtls"},
+				attestation: iam.UnattestedPIVCredential,
+			})
+		}
+		if _, ok := m.passkeyRoutes[pattern]; ok {
+			// The exchange sees no attestation evidence, so a passkey
+			// login claims amr webauthn and never hwk, with no acr.
+			assertedCredential := xkmsAssertedCredential
+			if pattern == xkmsSDKLoginFinishRoute {
+				assertedCredential = xkmsSDKAssertedCredential
+			}
+			return m.exchangeLoginTokens(h, xkmsLoginExchange{
+				resolve:            m.resolvePasskeyUser,
+				amr:                []string{"webauthn"},
+				replaceToken:       true,
+				assertedCredential: assertedCredential,
+			})
+		}
+		return h
+	}
+	bound := qrdbsdkserver.NewModuleHTTPRegistrar(
 		r.Router,
 		func(method, pattern string, perm qrdbsdk.Permission, h http.HandlerFunc) {
 			r.Handle(method, pattern, perm, m.wrapLifecycleRoute(pattern, h))
 		},
 		func(method, pattern string, h http.HandlerFunc) {
-			h = m.wrapLifecycleRoute(pattern, h)
-			if _, ok := m.certRoutes[pattern]; ok {
-				// The module route exists only under allow_unattested, so
-				// these are the unattested claims of the quicbaas PIV login:
-				// amr mtls, no acr, and the explicit software attestation
-				// level of an admitted unattested certificate.
-				h = m.exchangeLoginTokens(h, xkmsLoginExchange{
-					precheck:    hasPeerCertificate,
-					resolve:     resolveCertUser,
-					amr:         []string{"mtls"},
-					attestation: iam.UnattestedPIVCredential,
-				})
-			} else if _, ok := m.passkeyRoutes[pattern]; ok {
-				// The exchange sees no attestation evidence, so a passkey
-				// login claims amr webauthn and never hwk, with no acr.
-				assertedCredential := xkmsAssertedCredential
-				if pattern == xkmsSDKLoginFinishRoute {
-					assertedCredential = xkmsSDKAssertedCredential
-				}
-				h = m.exchangeLoginTokens(h, xkmsLoginExchange{
-					resolve:            m.resolvePasskeyUser,
-					amr:                []string{"webauthn"},
-					replaceToken:       true,
-					assertedCredential: assertedCredential,
-				})
-			}
-			r.HandlePublic(method, pattern, h)
+			r.HandlePublic(method, pattern, exchangeLogin(pattern, h))
+		},
+		func(method, pattern string, h http.HandlerFunc) {
+			r.HandleOptional(method, pattern, exchangeLogin(pattern, h))
 		},
 	)
 	m.ServiceModule.RegisterHTTP(bound)

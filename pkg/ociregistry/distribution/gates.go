@@ -41,14 +41,14 @@ const attestationChallengePath = "/v2/_attestation/challenge"
 type IdentityFunc func(*http.Request) (string, bool)
 
 // VerifiedWorkloadIdentity returns the IdentityFunc for mTLS. The identity
-// is the tenant-scoped SPIFFE service ID
-// (spiffe://<trustDomain>/tenant/<tenant>/svc/<name>) of the leaf of the
-// first verified client chain, resolved through the go-qrdb auth chain
-// (qrdbsdk.TenantFromCert) against the pinned trust domain. The returned
-// function returns false when the connection is not TLS, the client
-// certificate was not verified, or the leaf carries no such ID: a SPIFFE ID
-// from another trust domain, a user ID, a non-tenant path, or a leaf naming
-// two tenants is not a workload identity. Unverified peer certificates are
+// is the tenant's SPIFFE service ID (spiffe://<tenant>/svc/<name>) of the
+// leaf of the first verified client chain: the tenant is resolved through the
+// go-qrdb auth chain (qrdbsdk.TenantFromCert) against the pinned cluster
+// trust domain, and the leaf's workload ID must be a service under it. The
+// returned function returns false when the connection is not TLS, the client
+// certificate was not verified, or the leaf carries no such ID: a user ID, an
+// ID under another trust domain, or a leaf naming two tenants is not a
+// workload identity. Unverified peer certificates are
 // never trusted. An empty trust domain is an error.
 func VerifiedWorkloadIdentity(trustDomain string) (IdentityFunc, error) {
 	trustDomain = strings.TrimSpace(trustDomain)
@@ -63,8 +63,12 @@ func VerifiedWorkloadIdentity(trustDomain string) (IdentityFunc, error) {
 		if leaf == nil {
 			return "", false
 		}
-		id, err := qrdbsdk.TenantFromCert(leaf, trustDomain)
-		if err != nil || id.Kind != qrdbsdk.SpiffeKindService {
+		tenant, err := qrdbsdk.TenantFromCert(leaf, trustDomain)
+		if err != nil {
+			return "", false
+		}
+		id, err := qrdbsdk.WorkloadFromCert(leaf)
+		if err != nil || id.Kind != qrdbsdk.SpiffeKindService || id.TrustDomain != tenant {
 			return "", false
 		}
 		return id.String(), true

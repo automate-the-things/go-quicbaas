@@ -1297,7 +1297,9 @@ func TestLinkTargetGuard_PrivilegeLookupFailures(t *testing.T) {
 	user := &User{ID: 42, TenantID: tenant, Email: "alice@acme.com", Roles: []string{"role-nil"}}
 	nilRole := plainLinkDirectory(user)
 	nilRole.roles["role-nil"] = nil
-	plain := plainLinkDirectory(&User{ID: 42, TenantID: tenant, Email: user.Email})
+	// The stored account holds a role: the owner-role lookup only runs for an
+	// account that holds one, since an account with no roles cannot be the owner.
+	plain := plainLinkDirectory(&User{ID: 42, TenantID: tenant, Email: user.Email}, &Role{ID: "role-member", TenantID: tenant})
 	empty := &stubFactorChecker{}
 	factors := func() qrdbsdk.ActiveFactorChecker { return empty }
 

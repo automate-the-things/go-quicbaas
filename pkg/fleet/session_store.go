@@ -8,6 +8,7 @@ import (
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 )
@@ -85,7 +86,7 @@ type sessionStore struct {
 
 // openSessionStore opens the session records rooted at dir.
 func openSessionStore(dir string) (*sessionStore, error) {
-	stg, err := qrdbsdk.NewFileStorage(dir)
+	stg, err := qrdbstorage.NewFileStorage(dir)
 	if err != nil {
 		return nil, &PersistSessionIOError{Op: "open-store", Path: dir, Err: err}
 	}

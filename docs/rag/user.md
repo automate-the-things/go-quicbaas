@@ -46,7 +46,7 @@ Embed the texts and the questions with the same model.
 | Get context as JSON | `--template json` |
 | Fit a small model | Lower `--max-tokens` |
 | Use results from another search | `quicbaas rag context --results results.json`; see [the CLI page](cli.md) |
-| Use RAG from an AI assistant | The MCP tool `quicbaas_rag_query`; see [the API page](api.md#mcp-tools) |
+| Use RAG from an AI assistant | The MCP tool `quicbaas_rag_v1_RAGService_Query`; see [the API page](api.md#mcp-tools) |
 
 ## Troubleshooting
 

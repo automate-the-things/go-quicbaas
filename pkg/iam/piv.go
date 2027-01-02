@@ -315,8 +315,9 @@ func (a *PIVActivator) commitActivation(ctx context.Context, tenantID, token str
 	// to clear.
 	user.Lifecycle = LifecycleActive
 	user.SetPIVThumbprints(qrdbsdk.ComputeSPKIThumbprint(cert), xkmssdk.PIVThumbprintSHA256(cert))
-	// go-xkms's certificate login admits the bound certificate only when the
-	// policy permits mtls; piv stays (CA Decision 103).
+	// The bound certificate logs in through go-qrdb's mTLS authenticator,
+	// which checks the policy for mtls, and through go-xkms's certificate
+	// login, which checks it for piv.
 	user.permitCertificateLogin()
 	user.Updated = time.Now().UTC()
 	if err := a.userStorage.UpdateUser(ctx, user); err != nil {
@@ -422,16 +423,12 @@ func (a *PIVActivator) checkLoginFactorOwner(ctx context.Context, tenantID strin
 
 // certLoginTenant returns the tenant cert logs in to over direct mTLS: the
 // tenant qrdb's certificate-to-tenant rule names, pinned to the daemon's trust
-// domain and normalized, so a certificate that names no tenant logs in to the
-// system tenant. As on every direct mTLS path, the subject OU must agree with
-// a tenant the SPIFFE SAN names. A certificate the rule refuses is a
+// domain and normalized. The rule refuses a certificate that names no tenant
+// and one whose subject OU and SPIFFE SAN disagree. A refused certificate is a
 // PIVCertTenantRefusedError; one that names a tenant other than the invite's
 // is a PIVCertTenantMismatchError.
 func (a *PIVActivator) certLoginTenant(invite *InviteRecord, cert *x509.Certificate) (string, error) {
-	named, _, err := qrdbsdk.TenantFromClientCert(cert, a.trustDomain)
-	if err == nil && named != "" {
-		err = CheckCertOUTenant(cert, named)
-	}
+	named, err := qrdbsdk.TenantFromClientCert(cert, a.trustDomain)
 	if err != nil {
 		return "", &dberrors.QBError{
 			Code: dberrors.ErrInvalidInput,
@@ -440,7 +437,7 @@ func (a *PIVActivator) certLoginTenant(invite *InviteRecord, cert *x509.Certific
 		}
 	}
 	tenant := qrdbsdk.NormalizeTenantID(named)
-	if named != "" && tenant != qrdbsdk.NormalizeTenantID(invite.TenantID) {
+	if tenant != qrdbsdk.NormalizeTenantID(invite.TenantID) {
 		return "", &dberrors.QBError{
 			Code: dberrors.ErrInvalidInput,
 			Op:   "iam.piv.activate",

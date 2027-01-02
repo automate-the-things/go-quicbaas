@@ -532,7 +532,7 @@ func startNodeLinkControlPlane(t *testing.T) (*server.Server, *config.Config) {
 // server wrote beside its CA chain at boot.
 func controlPlaneCertificate(t *testing.T, ca xkmssdk.TrustedCA, cfg *config.Config) (*tls.Certificate, *x509.Certificate) {
 	t.Helper()
-	attrs, err := xkmssdk.KeyAttributesFromConfig(&xkmssdk.KeyConfig{
+	attrs, err := xkmssdk.KeyAttributesFromConfig(context.Background(), &xkmssdk.KeyConfig{
 		KeyAlgorithm:       xkmssdk.AlgorithmECDSA,
 		KeyType:            xkmssdk.KeyTypeStringTLS,
 		Hash:               xkmssdk.HashSHA256,
@@ -637,7 +637,11 @@ func TestNodeLinkMTLS_EnrolThroughTheIssuerAndSpawn(t *testing.T) {
 	})
 	require.NoError(t, err)
 	t.Cleanup(issued.PrivateKey.Destroy)
-	nodeKey := append([]byte(nil), issued.PrivateKey.Bytes()...)
+	var nodeKey []byte
+	require.NoError(t, issued.PrivateKey.WithBytes(func(key []byte) error {
+		nodeKey = append([]byte(nil), key...)
+		return nil
+	}))
 	nodeCert, err := tls.X509KeyPair(issued.CertPEM, nodeKey)
 	require.NoError(t, err)
 

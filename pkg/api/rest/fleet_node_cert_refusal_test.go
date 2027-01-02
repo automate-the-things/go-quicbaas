@@ -48,6 +48,7 @@ func TestHandleAgentRegister_RefusesNonFleetNodeCert(t *testing.T) {
 			if w.Code != http.StatusUnauthorized {
 				t.Fatalf("status = %d, want 401", w.Code)
 			}
+			// 3433 open question 7
 			if !strings.Contains(w.Body.String(), "redeploy the node") {
 				t.Fatalf("body = %q, want it to say redeploy the node", w.Body.String())
 			}
@@ -62,6 +63,7 @@ func TestHeartbeatRecover_RefusesNonFleetNodeCert(t *testing.T) {
 	const cn = "198.51.100.91"
 	for name, cert := range fleetNodeCertRefusals(t, tenantID, cn) {
 		t.Run(name, func(t *testing.T) {
+			// 3433 open question 7
 			if _, err := validateRecoveryPeerCert(cert); err == nil || !strings.Contains(err.Error(), "redeploy the node") {
 				t.Fatalf("validateRecoveryPeerCert err = %v, want it to say redeploy the node", err)
 			}

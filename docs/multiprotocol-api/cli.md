@@ -55,7 +55,7 @@ quicbaas data delete user john --yes
 | Command | What it does | Subcommands |
 |---------|--------------|-------------|
 | `auth` | Login, logout, session status and authentication factors | `factor`, `login`, `login-info`, `logout`, `status` |
-| `barrier` | The cryptographic barrier that protects the data encryption key | `enable-encryption`, `init`, `recovery`, `rekey`, `root-token`, `seal`, `status`, `unseal`, `unseal-shares` |
+| `barrier` | The cryptographic barrier that protects the data encryption key; the init ceremony brings it up | `enable-encryption`, `recovery`, `seal`, `status`, `unseal` |
 | `init` | Bootstrap-time ceremony | `claim-cert`, `claim-share`, `enroll-external-officer`, `initialize`, `officer`, `sign-csr`, `status` |
 | `ceremony` | Ceremony state machine | `claim-cert`, `claim-share`, `enroll-external-officer`, `sign-csr`, `status` |
 | `bootstrap` | Fetch the CA bundle before the CA is trusted | `auto`, `dane`, `direct`, `noise`, `spki` |

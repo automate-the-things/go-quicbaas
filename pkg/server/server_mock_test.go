@@ -491,6 +491,7 @@ func TestStartMessaging_Enabled(t *testing.T) {
 			cfg.Server.Mode = config.ServerModeStandalone
 		})
 		defer cleanup()
+		srv.xkmsCA = firstBootTestCA(t) // first boot needs a CA (withTempServerCA)
 
 		// Initialize storage first (required for messaging)
 		err := srv.startStorage()
@@ -519,6 +520,7 @@ func TestStartMessaging_Enabled(t *testing.T) {
 			cfg.Server.Mode = config.ServerModeStandalone
 		})
 		defer cleanup()
+		srv.xkmsCA = firstBootTestCA(t) // first boot needs a CA (withTempServerCA)
 
 		err := srv.startStorage()
 		require.NoError(t, err)
@@ -542,6 +544,7 @@ func TestStartMessaging_Enabled(t *testing.T) {
 			cfg.Server.Mode = config.ServerModeStandalone
 		})
 		defer cleanup()
+		srv.xkmsCA = firstBootTestCA(t) // first boot needs a CA (withTempServerCA)
 
 		err := srv.startStorage()
 		require.NoError(t, err)

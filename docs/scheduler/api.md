@@ -9,38 +9,39 @@
 - **Unix** serves the gRPC service on a Unix socket.
 - **gRPC** is `quicbaas.scheduler.v1.SchedulerService`
   (`api/proto/scheduler.proto`).
-- **MCP** names have the prefix `quicbaas_scheduler_`.
+- **MCP** tools are derived from the gRPC methods. Their names have the prefix
+  `quicbaas_scheduler_v1_SchedulerService_`.
 - **SDK** methods are on `Async().Scheduler()` (package
   `sdk/go/client/scheduler`) and also run on the embedded transport.
   `ListRemoteRuns` and `CompleteRemoteRun` are on `NewRemoteRunClient`.
 
 | SDK method | REST and QUIC | gRPC and Unix | MCP | Permission |
 |---|---|---|---|---|
-| `CancelJob` | `POST /api/v1/scheduler/jobs/{id}/cancel` | `CancelJob` | `cancel_job` | `scheduler:cancel` |
-| `CompleteRemoteRun` | `POST /api/v1/scheduler/remote-runs/complete` | `CompleteRemoteRun` | `complete_remote_run` | `scheduler:trigger` |
-| `CreateJob` | `POST /api/v1/scheduler/jobs` | `CreateJob` | `create_job` | `scheduler:create` |
-| `DeleteJob` | `DELETE /api/v1/scheduler/jobs/{id}` | `DeleteJob` | `delete_job` | `scheduler:delete` |
-| `GetJob` | `GET /api/v1/scheduler/jobs/{id}` | `GetJob` | `get_job` | `scheduler:read` |
-| `GetJobHistory` | `GET /api/v1/scheduler/jobs/{id}/history` | `GetJobHistory` | `job_history` | `scheduler:history` |
-| `GetStatus` | `GET /api/v1/scheduler/status` | `GetSchedulerStatus` | `status` | `scheduler:status` |
-| `ListJobs` | `GET /api/v1/scheduler/jobs` | `ListJobs` | `list_jobs` | `scheduler:list` |
-| `ListRemoteRuns` | `GET /api/v1/scheduler/remote-runs` | `ListRemoteRuns` | `list_remote_runs` | `scheduler:read` |
-| `PauseJob` | `POST /api/v1/scheduler/jobs/{id}/pause` | `PauseJob` | `pause_job` | `scheduler:pause` |
-| `ResumeJob` | `POST /api/v1/scheduler/jobs/{id}/resume` | `ResumeJob` | `resume_job` | `scheduler:resume` |
-| `TriggerJob` | `POST /api/v1/scheduler/jobs/{id}/trigger` | `TriggerJob` | `trigger_job` | `scheduler:trigger` |
-| `UpdateJob` | `PUT /api/v1/scheduler/jobs/{id}` | `UpdateJob` | `update_job` | `scheduler:update` |
-| `CordonNode` | `POST /api/v1/scheduler/nodes/{id}/cordon` | `CordonNode` | `cordon_node` | `placement:manage` |
-| `DeregisterNode` | `DELETE /api/v1/scheduler/nodes/{id}` | `DeregisterNode` | `deregister_node` | `placement:manage` |
-| `DrainNode` | `POST /api/v1/scheduler/nodes/{id}/drain` | `DrainNode` | `drain_node` | `placement:manage` |
-| `GetNode` | `GET /api/v1/scheduler/nodes/{id}` | `GetNode` | `get_node` | `placement:read` |
-| `GetPlacement` | `GET /api/v1/scheduler/placements/{id}` | `GetPlacement` | `get_placement` | `placement:read` |
-| `ListNodes` | `GET /api/v1/scheduler/nodes` | `ListNodes` | `list_nodes` | `placement:read` |
-| `ListPlacements` | `GET /api/v1/scheduler/placements` | `ListPlacements` | `list_placements` | `placement:read` |
-| `Place` | `POST /api/v1/scheduler/placements` | `Place` | `place` | `placement:place` |
-| `RegisterNode` | `POST /api/v1/scheduler/nodes` | `RegisterNode` | `register_node` | `placement:manage` |
-| `Release` | `DELETE /api/v1/scheduler/placements/{id}` | `Release` | `release` | `placement:place` |
-| `RenewNode` | `POST /api/v1/scheduler/nodes/{id}/renew` | `RenewNode` | `renew_node` | `placement:manage` |
-| `UncordonNode` | `POST /api/v1/scheduler/nodes/{id}/uncordon` | `UncordonNode` | `uncordon_node` | `placement:manage` |
+| `CancelJob` | `POST /api/v1/scheduler/jobs/{id}/cancel` | `CancelJob` | `CancelJob` | `scheduler:cancel` |
+| `CompleteRemoteRun` | `POST /api/v1/scheduler/remote-runs/complete` | `CompleteRemoteRun` | `CompleteRemoteRun` | `scheduler:trigger` |
+| `CreateJob` | `POST /api/v1/scheduler/jobs` | `CreateJob` | `CreateJob` | `scheduler:create` |
+| `DeleteJob` | `DELETE /api/v1/scheduler/jobs/{id}` | `DeleteJob` | `DeleteJob` | `scheduler:delete` |
+| `GetJob` | `GET /api/v1/scheduler/jobs/{id}` | `GetJob` | `GetJob` | `scheduler:read` |
+| `GetJobHistory` | `GET /api/v1/scheduler/jobs/{id}/history` | `GetJobHistory` | `GetJobHistory` | `scheduler:history` |
+| `GetStatus` | `GET /api/v1/scheduler/status` | `GetSchedulerStatus` | `GetSchedulerStatus` | `scheduler:status` |
+| `ListJobs` | `GET /api/v1/scheduler/jobs` | `ListJobs` | `ListJobs` | `scheduler:list` |
+| `ListRemoteRuns` | `GET /api/v1/scheduler/remote-runs` | `ListRemoteRuns` | `ListRemoteRuns` | `scheduler:read` |
+| `PauseJob` | `POST /api/v1/scheduler/jobs/{id}/pause` | `PauseJob` | `PauseJob` | `scheduler:pause` |
+| `ResumeJob` | `POST /api/v1/scheduler/jobs/{id}/resume` | `ResumeJob` | `ResumeJob` | `scheduler:resume` |
+| `TriggerJob` | `POST /api/v1/scheduler/jobs/{id}/trigger` | `TriggerJob` | `TriggerJob` | `scheduler:trigger` |
+| `UpdateJob` | `PUT /api/v1/scheduler/jobs/{id}` | `UpdateJob` | `UpdateJob` | `scheduler:update` |
+| `CordonNode` | `POST /api/v1/scheduler/nodes/{id}/cordon` | `CordonNode` | `CordonNode` | `placement:manage` |
+| `DeregisterNode` | `DELETE /api/v1/scheduler/nodes/{id}` | `DeregisterNode` | `DeregisterNode` | `placement:manage` |
+| `DrainNode` | `POST /api/v1/scheduler/nodes/{id}/drain` | `DrainNode` | `DrainNode` | `placement:manage` |
+| `GetNode` | `GET /api/v1/scheduler/nodes/{id}` | `GetNode` | `GetNode` | `placement:read` |
+| `GetPlacement` | `GET /api/v1/scheduler/placements/{id}` | `GetPlacement` | `GetPlacement` | `placement:read` |
+| `ListNodes` | `GET /api/v1/scheduler/nodes` | `ListNodes` | `ListNodes` | `placement:read` |
+| `ListPlacements` | `GET /api/v1/scheduler/placements` | `ListPlacements` | `ListPlacements` | `placement:read` |
+| `Place` | `POST /api/v1/scheduler/placements` | `Place` | `Place` | `placement:place` |
+| `RegisterNode` | `POST /api/v1/scheduler/nodes` | `RegisterNode` | `RegisterNode` | `placement:manage` |
+| `Release` | `DELETE /api/v1/scheduler/placements/{id}` | `Release` | `Release` | `placement:place` |
+| `RenewNode` | `POST /api/v1/scheduler/nodes/{id}/renew` | `RenewNode` | `RenewNode` | `placement:manage` |
+| `UncordonNode` | `POST /api/v1/scheduler/nodes/{id}/uncordon` | `UncordonNode` | `UncordonNode` | `placement:manage` |
 
 No transport is missing a method. Addresses, TLS and credentials are the same
 as for every other API: see
@@ -216,9 +217,7 @@ Operators are `In`, `NotIn`, `Exists`, `DoesNotExist`; strategies are
 | `Release` | `{"workload_id", "released"}` |
 
 gRPC messages carry the prefix `Placement` and times as `*_unix_nanos`. The MCP
-tool `quicbaas_scheduler_register_node` takes `node_id`, `capacity`, `labels`
-and `ttl_seconds` at the top level; `quicbaas_scheduler_place` takes the
-`PlacementRequest` fields.
+tools take and return these gRPC messages in protobuf JSON form.
 
 ### Errors
 
