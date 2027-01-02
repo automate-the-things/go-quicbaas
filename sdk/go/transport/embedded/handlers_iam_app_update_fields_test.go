@@ -217,6 +217,8 @@ func TestHandleIAMAppUpdate_ThumbprintRotation(t *testing.T) {
 	f.update(t, &iamsdk.UpdateAppRequest{
 		TokenEndpointAuthMethod: &selfSigned,
 		MTLSCertThumbprint:      iam.CertThumbprintS256(oldCert),
+		// A certificate client may use only client_credentials.
+		GrantTypes: []iamsdk.GrantType{iamsdk.GrantTypeClientCredentials},
 	})
 	if _, err := auth.AuthenticateClient(context.Background(), oldCert, f.app.ClientID); err != nil {
 		t.Fatalf("old cert before rotation: %v", err)

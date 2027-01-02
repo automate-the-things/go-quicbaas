@@ -17,7 +17,7 @@ The calls that turn text into vectors and manage the embedding providers.
 | Set the default provider | `SetDefaultProvider` | `PUT /api/v1/embedding/providers/default` | `EmbeddingSetDefaultProvider` | `quicbaas_embedding_set_default` | `quicbaas.Embedding/SetDefaultProvider` | `shared_state:manage` |
 | Turn a provider on or off | `MISSING` | `PUT /api/v1/embedding/providers/{name}/status` | `MISSING` | `MISSING` | `MISSING` | `shared_state:manage` |
 | Read cache figures | `GetCacheStats` | `GET /api/v1/embedding/cache/stats` | `EmbeddingGetCacheStats` | `quicbaas_embedding_cache_stats` | `quicbaas.Embedding/GetCacheStats` | `embedding:list_models` |
-| Report the cache size | `ClearCache` | `DELETE /api/v1/embedding/cache` | `EmbeddingClearCache` | `quicbaas_embedding_cache_clear` | `quicbaas.Embedding/ClearCache` | `shared_state:manage` |
+| Clear the cache (refused as not supported) | `ClearCache` | `DELETE /api/v1/embedding/cache` | `EmbeddingClearCache` | `quicbaas_embedding_cache_clear` | `quicbaas.Embedding/ClearCache` | `shared_state:manage` |
 
 - Only the system tenant's Security Officer holds `shared_state:manage`: these
   operations change state that every tenant shares.
@@ -25,8 +25,12 @@ The calls that turn text into vectors and manage the embedding providers.
   socket carries gRPC.
 - QUIC is the REST row over HTTP/3, on the REST port; see
   [the multiprotocol page](../multiprotocol-api/architecture.md).
-- `ClearCache` removes nothing. It returns the number of entries that the
-  cache holds.
+- `ClearCache` is not supported yet, and no transport removes an entry. On the
+  network transports (REST, QUIC, gRPC, the Unix socket and MCP), a caller
+  without `shared_state:manage` is refused with permission denied; a caller
+  with it gets a "not supported" error (HTTP 501, gRPC `Unimplemented`).
+- The embedded transport checks no permission for `ClearCache`: every embedded
+  caller gets the "not supported" error, with the code `Unimplemented`.
 - The SDK method names `Search`, `Upsert`, `Delete` and `Get` have no REST
   route. The REST transport, and QUIC with it, refuses them with an
   unimplemented error and sends no request. Vector search is the vector
@@ -58,8 +62,9 @@ Limits of the answers:
 - `tokens` is an estimate from the length of the text.
 - `model` is always `unknown`, and `provider` repeats the request: it is empty
   when the request names none.
-- `cache_bypass` is accepted and has no effect. `input_type`, `source`,
-  `language` and `metadata` do not change the vector.
+- `cache_bypass` sends the request to the provider. The cache is neither read
+  nor written.
+- `input_type`, `source`, `language` and `metadata` do not change the vector.
 - `cache_hit` is always false in a batch.
 - A provider that is turned off has the status `unavailable` and the last error
   `disabled`. The provider list leaves it out unless the request sets

@@ -129,6 +129,10 @@ type EmbeddingManagerInterface interface {
 	GetStats() Stats
 }
 
+// WithCacheTenant returns ctx unchanged: a build without vector support has no
+// embedding cache.
+func WithCacheTenant(ctx context.Context, _ string) context.Context { return ctx }
+
 // Manager stub for non-vector builds.
 type Manager struct{}
 
@@ -141,6 +145,9 @@ func (m *Manager) RegisterProvider(_ string, _ Provider) error { return ErrVecto
 func (m *Manager) GetProvider(_ string) (Provider, error)      { return nil, ErrVectorNotEnabled }
 func (m *Manager) Embed(_ context.Context, _ string) ([]float32, error) {
 	return nil, ErrVectorNotEnabled
+}
+func (m *Manager) EmbedWithCacheStatus(_ context.Context, _ string) ([]float32, bool, error) {
+	return nil, false, ErrVectorNotEnabled
 }
 func (m *Manager) EmbedBatch(_ context.Context, _ []string) ([][]float32, error) {
 	return nil, ErrVectorNotEnabled
