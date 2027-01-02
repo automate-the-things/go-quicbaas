@@ -166,6 +166,7 @@ func TestNodeModuleClusterRules(t *testing.T) {
 		{"variables.tf", "join", `condition = !var.join || length(var.members) > 1 error_message =`},
 		{"variables.tf", "members", `condition = alltrue([ for address in values(var.members) : ` +
 			`try(tonumber(regex(":([0-9]+)$", address)[0]) >= 1 && tonumber(regex(":([0-9]+)$", address)[0]) <= 65535, false) ]) error_message =`},
+		{"outputs.tf", "raft_ports", `value = length(var.members) > 1 ? [`},
 	} {
 		t.Run(rule.block, func(t *testing.T) {
 			blocks := tfBlocks(tfWithoutComments(readFile(t, filepath.Join(dir, rule.file))), blockRe)
