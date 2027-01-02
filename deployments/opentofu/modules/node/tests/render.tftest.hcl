@@ -298,3 +298,42 @@ run "refuses_a_member_without_a_node_number" {
 
   expect_failures = [var.node_id]
 }
+
+run "refuses_a_member_with_port_zero" {
+  command = plan
+
+  variables {
+    node_id       = 1
+    deployment_id = 42
+    members       = { "1" = "node-1:0" }
+  }
+
+  expect_failures = [var.members]
+}
+
+run "refuses_a_member_with_a_port_above_the_range" {
+  command = plan
+
+  variables {
+    node_id       = 1
+    deployment_id = 42
+    members       = { "1" = "node-1:65536" }
+  }
+
+  expect_failures = [var.members]
+}
+
+run "member_with_the_highest_port" {
+  command = plan
+
+  variables {
+    node_id       = 1
+    deployment_id = 42
+    members       = { "1" = "node-1:65535" }
+  }
+
+  assert {
+    condition     = strcontains(output.config_yaml, "  raft_address: \"node-1:65535\"\n")
+    error_message = "The highest port does not render as given."
+  }
+}
