@@ -157,3 +157,33 @@ func TestHandleClusterStatus_NodeIDFallbackFromConfig(t *testing.T) {
 	assert.Equal(t, uint64(1), resp.NodeID,
 		"node_id must fall back to config NodeID when service returns no nodes")
 }
+
+// TestHandleClusterStatus_MembersOfAllShards verifies that members names every
+// node that is a replica of some shard, once and in ascending order, and not
+// the replicas of the first shard only.
+func TestHandleClusterStatus_MembersOfAllShards(t *testing.T) {
+	log, _ := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
+	mockSvc := testutil.NewMockQuicBaaS()
+	mockSvc.On("ClusterStatus", mock.Anything, mock.Anything).Return(&service.ClusterStatusResponse{
+		ClusterID: "quicbaas",
+		Shards: []*service.ShardInfo{
+			{ShardID: 1, LeaderID: 3, Replicas: []uint64{5, 3}, Status: service.HealthStatusHealthy},
+			{ShardID: 2, LeaderID: 3, Replicas: []uint64{4, 3, 1}, Status: service.HealthStatusHealthy},
+		},
+	}, nil).Once()
+
+	srv, err := NewServer(mockSvc, DefaultConfig(), log)
+	require.NoError(t, err)
+	defer srv.Close()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/cluster/status", nil)
+	w := httptest.NewRecorder()
+	srv.GetRouter().ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var resp ClusterStatusResponse
+	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
+	assert.Equal(t, []uint64{1, 3, 4, 5}, resp.Members)
+	require.Len(t, resp.Shards, 2)
+	assert.Equal(t, []uint64{5, 3}, resp.Shards[0].Members, "a shard's own members keep their order")
+}
