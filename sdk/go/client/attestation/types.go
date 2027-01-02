@@ -181,6 +181,12 @@ const (
 
 	// EndorsementAKRoot anchors attestation-key certificates.
 	EndorsementAKRoot = "ak-root"
+
+	// EndorsementImageSigner anchors container image signatures.
+	EndorsementImageSigner = "image-signer"
+
+	// EndorsementManifestSigner anchors signed cluster manifests.
+	EndorsementManifestSigner = "manifest-signer"
 )
 
 // Appraisal outcomes.

@@ -15,6 +15,7 @@ import (
 	qberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 // memGuard arbitrates over an in-memory go-qrdb store the way cas.Writer
@@ -333,7 +334,7 @@ func (f *fixture) deploy(t *testing.T, name string) *Service {
 	t.Helper()
 	m := validManifest()
 	m.Name = name
-	svc, err := f.plane.Deploy(apiCtx(), "acme", f.sign(t, m))
+	svc, err := f.plane.Deploy(callertest.APIContext(), "acme", f.sign(t, m))
 	if err != nil {
 		t.Fatalf("deploy %s: %v", name, err)
 	}

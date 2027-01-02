@@ -10,9 +10,10 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
-var ctx = apiCtx()
+var ctx = callertest.APIContext()
 
 // holdsAllButName reports whether svc holds every grant kind but the name,
 // as a record does whose instance never launched: the name is registered
