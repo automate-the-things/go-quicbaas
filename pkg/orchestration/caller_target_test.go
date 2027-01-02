@@ -16,6 +16,7 @@ package orchestration
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
@@ -94,5 +95,84 @@ func TestCreateTask_RoutingTenantOfAnotherTenantIsForbidden(t *testing.T) {
 				t.Fatalf("CreateTask() routed to the own tenant error = %v", err)
 			}
 		})
+	}
+}
+
+// TestStartJob_ForeignTenantIsForbidden pins that a job start checks the caller
+// on both of its paths, the one that binds a task and the one that does not,
+// also when the request names no project.
+func TestStartJob_ForeignTenantIsForbidden(t *testing.T) {
+	const owner, foreign = "tenant-b", "tenant-a"
+	requests := map[string]StartJobRequest{
+		"bound to a task":    {TenantID: owner, TaskID: "task-1", Description: "work"},
+		"without a project":  {TenantID: owner, Description: "work"},
+		"task, routed":       {TaskID: "task-1", Description: "work"},
+		"no project, routed": {Description: "work"},
+	}
+	for name, req := range requests {
+		t.Run(name, func(t *testing.T) {
+			impl, tasks := newSpawnerService(t, owner)
+			defer cancelAllJobs(impl)
+			release := make(chan struct{})
+			defer close(release)
+			runner := blockingRunner("caller-target-runner", release)
+			registerJobRunnerForTest(t, runner)
+			req.Runner = runner.Name()
+			background := ContextWithTenant(context.Background(), owner)
+			if err := tasks.CreateTask(background, &Task{ID: "task-1", TenantID: owner, Subject: "work",
+				Status: TaskStatusPending, Runner: runner.Name()}); err != nil {
+				t.Fatalf("CreateTask() error = %v", err)
+			}
+			before, err := tasks.GetTask(background, owner, "task-1")
+			if err != nil {
+				t.Fatalf("GetTask() error = %v", err)
+			}
+
+			route := func(ctx context.Context) context.Context {
+				if req.TenantID == "" {
+					return ContextWithTenant(ctx, owner)
+				}
+				return ctx
+			}
+			for _, caller := range []context.Context{
+				tenantctx.WithTenant(context.Background(), foreign), identityContext(foreign), subjectContext(foreign),
+			} {
+				_, err := impl.StartJob(route(caller), &req)
+				requireCrossTenant(t, err)
+			}
+			after, err := tasks.GetTask(background, owner, "task-1")
+			if err != nil {
+				t.Fatalf("GetTask() error = %v", err)
+			}
+			if !reflect.DeepEqual(before, after) {
+				t.Errorf("a refused start changed the task: %+v, want %+v", after, before)
+			}
+			impl.jobs.Range(func(id, _ interface{}) bool {
+				t.Errorf("a refused start left job %v running", id)
+				return true
+			})
+
+			resp, err := impl.StartJob(route(identityContext(owner)), &req)
+			if err != nil || resp.JobID == "" {
+				t.Fatalf("StartJob() for the own tenant = %v, %v, want a job", resp, err)
+			}
+		})
+	}
+}
+
+// TestStartJob_CallerKeepsTheExistingRefusals pins that the caller check leaves
+// a start with no request or no tenant to the refusals it had.
+func TestStartJob_CallerKeepsTheExistingRefusals(t *testing.T) {
+	t.Parallel()
+
+	impl, _ := newSpawnerService(t, "tenant-a")
+	caller := identityContext("tenant-a")
+	if _, err := impl.StartJob(caller, nil); !errors.Is(err, ErrAgentServiceUnavailable) {
+		t.Errorf("StartJob(nil) error = %v, want ErrAgentServiceUnavailable", err)
+	}
+	for _, taskID := range []string{"", "task-1"} {
+		if _, err := impl.StartJob(caller, &StartJobRequest{TaskID: taskID}); !errors.Is(err, ErrTenantIDRequired) {
+			t.Errorf("StartJob() of task %q with no tenant error = %v, want ErrTenantIDRequired", taskID, err)
+		}
 	}
 }
