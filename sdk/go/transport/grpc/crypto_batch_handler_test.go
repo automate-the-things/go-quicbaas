@@ -170,7 +170,8 @@ func TestCryptoHandler_GenerateWrappedDataKey_RoundTrip(t *testing.T) {
 		},
 	})
 
-	// The SDK client names no key attributes; the server picks the data key type.
+	// Without a key size the client names no key attributes; the server picks the
+	// data key type.
 	resp, err := cryptoclient.NewClient(cryptoHandlerTransport{h: h}).GenerateWrappedDataKey(context.Background(),
 		&cryptoclient.GenerateWrappedDataKeyRequest{KeyID: "key-1", Context: []byte("aad")})
 	if err != nil {
@@ -226,6 +227,29 @@ func TestCryptoHandler_GenerateWrappedDataKey_RoundTrip(t *testing.T) {
 			t.Error("the request reached the server")
 		}
 	})
+}
+
+// TestCryptoHandler_GenerateWrappedDataKey_KeySizeReachesServer asks the public
+// client for a 128-bit key and reads the algorithm the server was given.
+func TestCryptoHandler_GenerateWrappedDataKey_KeySizeReachesServer(t *testing.T) {
+	var got *service.GenerateWrappedDataKeyRequest
+	h := newServedCryptoHandler(t, &mocks.MockCryptoService{
+		GenerateWrappedDataKeyFunc: func(_ context.Context, req *service.GenerateWrappedDataKeyRequest) (*service.GenerateWrappedDataKeyResponse, error) {
+			got = req
+			return &service.GenerateWrappedDataKeyResponse{KeyID: req.KeyID, CiphertextBlob: []byte("wrapped")}, nil
+		},
+	})
+
+	if _, err := cryptoclient.NewClient(cryptoHandlerTransport{h: h}).GenerateWrappedDataKey(context.Background(),
+		&cryptoclient.GenerateWrappedDataKeyRequest{KeyID: "key-1", KeySize: 128}); err != nil {
+		t.Fatalf("GenerateWrappedDataKey: %v", err)
+	}
+	if got == nil || got.KeyAttributes == nil {
+		t.Fatalf("server received %+v, want key attributes", got)
+	}
+	if got.KeyAttributes.SymmetricAlgorithm != xkmssdk.SymmetricAES128GCM {
+		t.Errorf("server received algorithm %q, want %q", got.KeyAttributes.SymmetricAlgorithm, xkmssdk.SymmetricAES128GCM)
+	}
 }
 
 func TestCryptoHandler_BatchVerbs_Errors(t *testing.T) {

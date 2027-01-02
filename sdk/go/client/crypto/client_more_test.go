@@ -5,7 +5,10 @@ package crypto
 
 import (
 	"context"
+	"reflect"
 	"testing"
+
+	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 
 	svc "github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
@@ -525,6 +528,61 @@ func TestClient_GenerateWrappedDataKey(t *testing.T) {
 			t.Errorf("expected Internal, got %v", err)
 		}
 	})
+}
+
+// TestClient_GenerateWrappedDataKey_KeySize checks that the requested size
+// reaches the transport as the symmetric algorithm and nothing else, and that
+// a size without an algorithm is refused before anything is sent.
+func TestClient_GenerateWrappedDataKey_KeySize(t *testing.T) {
+	tests := []struct {
+		name    string
+		size    int
+		want    *xkmssdk.KeyAttributes
+		refused bool
+	}{
+		{name: "default", size: 0},
+		{name: "128 bits", size: 128, want: &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES128GCM}},
+		{name: "192 bits", size: 192, want: &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES192GCM}},
+		{name: "256 bits", size: 256, want: &xkmssdk.KeyAttributes{SymmetricAlgorithm: xkmssdk.SymmetricAES256GCM}},
+		{name: "1 bit", size: 1, refused: true},
+		{name: "127 bits", size: 127, refused: true},
+		{name: "512 bits", size: 512, refused: true},
+		{name: "negative", size: -1, refused: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var sent []interface{}
+			client := NewClient(&mockTransport{
+				requestFn: func(_ context.Context, _, _ string, req interface{}) (interface{}, error) {
+					sent = append(sent, req)
+					return &svc.GenerateWrappedDataKeyResponse{KeyID: "key-1", CiphertextBlob: []byte("blob")}, nil
+				},
+			})
+
+			_, err := client.GenerateWrappedDataKey(context.Background(),
+				&GenerateWrappedDataKeyRequest{KeyID: "key-1", KeySize: tt.size, Context: []byte("aad")})
+
+			if tt.refused {
+				if !errors.IsInvalidInput(err) {
+					t.Errorf("error = %v, want invalid input", err)
+				}
+				if len(sent) != 0 {
+					t.Errorf("the transport was called with %+v", sent)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("GenerateWrappedDataKey: %v", err)
+			}
+			want := []interface{}{&svc.GenerateWrappedDataKeyRequest{
+				KeyID: "key-1", KeyAttributes: tt.want, Context: []byte("aad"),
+			}}
+			if !reflect.DeepEqual(sent, want) {
+				t.Errorf("the transport received %+v, want %+v", sent, want)
+			}
+		})
+	}
 }
 
 // =============================================================================
