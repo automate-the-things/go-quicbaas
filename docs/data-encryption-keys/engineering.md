@@ -6,13 +6,14 @@
 
 ## Exported surface
 
-Two DEK surfaces reach users through `sdk/go`.
+One DEK surface reaches users through `sdk/go`: the tenant keyring.
 
 ### Tenant keyring
 
 go-qrdb's per-tenant keyring is the DEK service. go-qrdb's
-`transport.DEKClient` is re-exported as `quicbaas.QRDBDEKClient` (a type
-alias, with its `QRDBTenantDEK*` request and response types), reached by
+`transport.DEKClient` is re-exported as `quicbaas.DEKClient`, with
+`QRDBDEKClient` a second name for it (type aliases, with the `QRDBTenantDEK*`
+request and response types), reached by
 `Security().TenantDEK()` on every transport. On the embedded transport the
 node's keyring is wired in as `QRDBEmbeddedServicers.DEK`, from
 `Server.QRDBDEKServicer`, which checks the seal on every call. The verbs are
@@ -40,18 +41,18 @@ Hop guards:
 - **gRPC and Unix**: go-qrdb's gRPC client, with the platform bearer as
   authorization metadata on each call.
 
-### Path-addressed DEK client
+### Path-addressed DEK store
 
-`quicbaas.DEKClient` (`sdk/go/client/dek`), reached by `Security().DEK()`,
-sends eleven methods to the service `quicbaas.DEK`. No transport serves them
-(row #1653): the CLI verbs, the gRPC `DEKManagement` service, the
-`quicbaas_dek_*` MCP tools, the `/api/v1/kms/deks` REST routes and the embedded
-transport's `quicbaas.DEK/*` and `quicbaas.KMS/*DEK` routes are retired, and no
-capabilities report advertises the `dek` family (see [api.md](api.md)). Over the
-embedded transport the client answers unknown method. `Security().DEK()` is
-retired next. The store itself, in `pkg/service/kms.go`, stays until go-qrdb
-serves the safety interlock too; its removal is approved for then
-([SPEC.md](../SPEC.md)).
+QuicBaaS's own store (`pkg/service/kms.go`) is a parallel implementation of the
+keyring. No transport and no Go SDK client reaches it (row #1653): the CLI
+verbs, the gRPC `DEKManagement` service, the `quicbaas_dek_*` MCP tools, the
+`/api/v1/kms/deks` REST routes, the embedded transport's `quicbaas.DEK/*` and
+`quicbaas.KMS/*DEK` routes and the Go SDK's `Security().DEK()` are retired, and
+no capabilities report advertises the `dek` family (see [api.md](api.md)). The
+TypeScript SDK's `dek` client is the last caller, answered by no route, and is
+retired next. The store itself stays until go-qrdb serves the safety interlock
+too; its removal is approved for then ([SPEC.md](../SPEC.md)). Its eleven
+`KMSService` methods:
 
 | Method | Purpose |
 |---|---|

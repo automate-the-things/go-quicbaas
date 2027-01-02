@@ -5,14 +5,16 @@
 
 Encryption key management for data at rest.
 
-## Two surfaces
+## One served surface
+
+go-qrdb's keyring is the only DEK surface served. The path-addressed store
+stays in the tree, reached by no transport and no Go SDK client.
 
 - **go-qrdb's per-tenant keyring**, re-exported. go-qrdb owns it: key
   generation, versions, wrapping, tenant isolation and the permission check.
   See [go-qrdb's tenant DEK architecture](https://github.com/automate-the-things/go-qrdb/blob/main/docs/tenant-dek/architecture.md).
 - **The path-addressed DEK store** (`pkg/service/kms.go`), held in process
-  memory with no persistence. No transport serves it any more. See
-  [engineering.md](engineering.md).
+  memory with no persistence. See [engineering.md](engineering.md).
 
 ## Architecture
 
@@ -22,7 +24,7 @@ go-qrdb (embedded node)
       never leaving the server; HTTP /v1/dek/* and the qrdb.v1 gRPC RPCs
 
 go-quicbaas
-  ├── sdk/go: Security().TenantDEK() → quicbaas.QRDBDEKClient
+  ├── sdk/go: Security().TenantDEK() → quicbaas.DEKClient
   │     (alias of go-qrdb's sdk/go/transport.DEKClient)
   │     ├── gRPC, Unix: the go-qrdb SDK client's DEK(), with the caller's bearer
   │     ├── embedded: the node's DEK servicer, bound to the caller's tenant
@@ -113,4 +115,4 @@ retirement on one node is in force on every node at the next call.
 - [api.md](api.md) - every capability on every transport
 - [user.md](user.md) - operator guide
 - [cli.md](cli.md) - `quicbaas dek` and `quicbaas dek tenant`
-- [go-sdk api.md](../go-sdk/api.md) - `QRDBDEKClient`
+- [go-sdk api.md](../go-sdk/api.md) - `DEKClient`

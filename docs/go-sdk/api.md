@@ -17,7 +17,7 @@ A client is built over one transport, chosen at `NewClient`. Every accessor belo
 | Every client accessor below (the accessor exists; a verb the transport does not serve returns `CodeUnimplemented`) | yes | yes | yes | yes | yes | yes | the verb's permission, checked by the server; see the feature's `api.md` |
 | `Agents()`, `Prompts()`, `SDLC()`, `PolicyDocuments()` | yes | yes | yes (through REST) | yes | yes | yes | as above |
 | `ClusterMgmt().QRDBCluster()`, `QRDBRebalance()` with a bearer (`WithAuthToken` or `WithMCPAuthToken`) | MISSING | yes | MISSING | MISSING | yes | yes, with `WithEmbeddedQRDB` | as above |
-| `Security().TenantDEK()` on a client from `NewClientWithTransport` | MISSING | MISSING | MISSING | MISSING | MISSING | MISSING | as above |
+| `Security().TenantDEK()` on a client from `NewClientWithTransport` | yes | MISSING | yes | yes | MISSING | MISSING | as above |
 
 `QRDBCluster()` and `QRDBRebalance()` with a bearer token on REST, QUIC or MCP return an invalid-input error that names gRPC and Unix. `QRDBRebalance()` returns `QRDBRebalanceUnsupportedError` when the embedded go-qrdb services have no rebalance service.
 
@@ -130,7 +130,7 @@ client, err := quicbaas.NewClient("host", quicbaas.WithHostSocket())
 | `Client` | `CoreData()`, `ClusterMgmt()`, `Security()`, `Identity()`, `Search()`, `Storage()`, `Async()`, `AI()`, `BarrierCeremonyMgmt()`, `TenantMgmtService()`, `Compute()`, `KV()`, `Batch()`, `Transaction()`, `Query()`, `Cluster()`, `Health()`, `Operations()`, `Cache()`, `Vector()`, `TimeSeries()`, `Backup()`, `ObjectStorage()`, `ObjectStorageAdmin()`, `ObjectTransfer()`, `ParameterStore()`, `Scheduler()`, `Messaging()`, `Embedding()`, `Ollama()`, `RAG()`, `Project()`, `SDLC()`, `Prompts()`, `PolicyDocuments()`, `Agents()`, `Account()`, `Orchestrator()`, `SealStore()`, `TenantMgmt()`, `CustodianGroup()`, `Share()`, `QRDBMembership()`, `QRDBRebalance()`, `Registry()`, `Services()`, `DataStore()`, `QRDBData()`, `Transport()`, `Close()` |
 | `CoreData()` | `KV()`, `Batch()`, `Transaction()`, `Query()` |
 | `ClusterMgmt()` | `Cluster()`, `Health()`, `Operations()`, `Cache()`, `Registry()`, `QRDBCluster()`, `Services()` |
-| `Security()` | `Auth()`, `KMS()`, `Secrets()`, `Crypto()`, `Certificate()`, `CertificateExt()`, `DEK()`, `DynamicSecrets()`, `RBAC()`, `SealStore()`, `TenantDEK()`, `ACME()`, `Trust()`, `Attestation()`, `TPMPolicy()`, `SSH()`, `Barrier()`, `Ceremony()`, `Credentials()`, `QRDBAudit()`, `SecretResolver()` |
+| `Security()` | `Auth()`, `KMS()`, `Secrets()`, `Crypto()`, `Certificate()`, `CertificateExt()`, `DynamicSecrets()`, `RBAC()`, `SealStore()`, `TenantDEK()`, `ACME()`, `Trust()`, `Attestation()`, `TPMPolicy()`, `SSH()`, `Barrier()`, `Ceremony()`, `Credentials()`, `QRDBAudit()`, `SecretResolver()` |
 | `Identity()` | `IAM()` |
 | `Search()` | `Vector()`, `TimeSeries()`, `QRDBTimeSeries()`, `QRDBVector()` |
 | `Storage()` | `Backup()`, `ObjectStorage()`, `ObjectStorageAdmin()`, `ObjectTransfer()`, `ParameterStore()`, `QRDBBackup()` |
@@ -323,26 +323,6 @@ type Client interface {
     VerifyHMAC(ctx context.Context, req *VerifyHMACRequest) (*VerifyHMACResponse, error)
     GenerateRandom(ctx context.Context, req *GenerateRandomRequest) (*GenerateRandomResponse, error)
     Hash(ctx context.Context, req *HashRequest) (*HashResponse, error)
-}
-```
-
-### dek
-
-`client.Security().DEK()`: Data encryption keys; see [DEKClient](#dekclient).
-
-```go
-type Client interface {
-    CreateDEK(ctx context.Context, req *CreateDEKRequest) (*CreateDEKResponse, error)
-    GetDEK(ctx context.Context, path string) (*DEKInfo, error)
-    ListDEKs(ctx context.Context, req *ListDEKsRequest) (*ListDEKsResponse, error)
-    RotateDEK(ctx context.Context, req *RotateDEKRequest) (*RotateDEKResponse, error)
-    DeleteDEK(ctx context.Context, req *DeleteDEKRequest) (*DeleteDEKResponse, error)
-    GetDEKStatus(ctx context.Context, path string) (*DEKStatusResponse, error)
-    SetDefaultDEK(ctx context.Context, path string) (*SetDefaultDEKResponse, error)
-    SetDEKSafety(ctx context.Context, req *SetDEKSafetyRequest) error
-    ClearDEKSafety(ctx context.Context, path string) error
-    StartReencryption(ctx context.Context, req *StartReencryptionRequest) (*StartReencryptionResponse, error)
-    GetReencryptionProgress(ctx context.Context, req *GetReencryptionProgressRequest) (*ReencryptionProgressResponse, error)
 }
 ```
 
@@ -1134,62 +1114,9 @@ There is no seal client. Seal, unseal, init, rekey and status go through `Securi
 
 ## DEKClient
 
-Provides Data Encryption Key (DEK) management: lifecycle, rotation, AEAD
-safety limits and re-encryption.
-
-`client.Security().DEK()` returns the client of a connected `Client`. A
-consumer that owns its own `quicbaas.Transport` builds the same client with
-`quicbaas.NewDEKClient(t)` (nil for a nil transport). Every request and
-response type is named from the root package, so no generated `api/proto`
-type is needed.
-
-No transport serves these methods any more: over the embedded transport each
-answers unknown method. The client is retired next; use
-[QRDBDEKClient](#qrdbdekclient). See
-[data encryption keys](../data-encryption-keys/api.md).
-
-| Method | Description |
-|--------|-------------|
-| `CreateDEK(ctx, *CreateDEKSDKRequest) (*CreateDEKSDKResponse, error)` | Creates a DEK at a path |
-| `GetDEK(ctx, path string) (*DEKInfo, error)` | Returns a DEK's metadata |
-| `ListDEKs(ctx, *ListDEKsSDKRequest) (*ListDEKsSDKResponse, error)` | Lists DEKs under an optional path prefix |
-| `RotateDEK(ctx, *RotateDEKSDKRequest) (*RotateDEKSDKResponse, error)` | Creates a new version of a DEK |
-| `DeleteDEK(ctx, *DeleteDEKSDKRequest) (*DeleteDEKSDKResponse, error)` | Removes a DEK (force or migration required) |
-| `GetDEKStatus(ctx, path string) (*DEKStatusResponse, error)` | Returns a DEK's status, including AEAD usage |
-| `SetDefaultDEK(ctx, path string) (*SetDefaultDEKResponse, error)` | Marks a DEK as the default for its path level |
-| `SetDEKSafety(ctx, *SetDEKSafetyRequest) error` | Sets a DEK's AEAD safety limits |
-| `ClearDEKSafety(ctx, path string) error` | Removes a DEK's custom AEAD safety limits |
-| `StartReencryption(ctx, *StartReencryptionRequest) (*StartReencryptionResponse, error)` | Returns a not-implemented error after validating the request; nothing is re-encrypted |
-| `GetReencryptionProgress(ctx, *GetReencryptionProgressRequest) (*ReencryptionProgressResponse, error)` | Reports the idle re-encryption state (`ReencryptionProgress`); no operation runs |
-
-**Example:**
-
-```go
-// Over a connected client.
-deks := client.Security().DEK()
-
-// Or over a transport the consumer owns.
-deks = quicbaas.NewDEKClient(t)
-
-resp, err := deks.CreateDEK(ctx, &quicbaas.CreateDEKSDKRequest{
-    Path:      "tenants/acme/orders",
-    Algorithm: "AES-256-GCM",
-})
-if err != nil {
-    return err
-}
-err = deks.SetDEKSafety(ctx, &quicbaas.SetDEKSafetyRequest{
-    Path:           resp.DEK.Path,
-    MaxOperations:  1 << 32,
-    WarningPercent: 80,
-})
-```
-
-## QRDBDEKClient
-
-The re-export of go-qrdb's DEK service (`transport.DEKClient`): the caller's
-per-tenant data encryption keyring, a versioned set of AES-256-GCM keys that
-never leave the server.
+The re-export of go-qrdb's DEK service (`transport.DEKClient`), also named
+`QRDBDEKClient`: the caller's per-tenant data encryption keyring, a versioned
+set of AES-256-GCM keys that never leave the server.
 
 `client.Security().TenantDEK()` returns it on all six transports. gRPC, Unix
 and embedded reach the go-qrdb SDK client's `DEK()`; REST, QUIC and MCP reach
@@ -1198,7 +1125,9 @@ own tenant: go-qrdb refuses a request that names another tenant with
 `PermissionDenied`, from the system tenant too, and authorizes each verb with
 its own `dek` permission. An embedded client binds the tenant named by
 `WithTenant` and refuses a call that resolves no tenant. A client built by
-`NewClientWithTransport` returns `Unimplemented`.
+`NewClientWithTransport` returns the keyring client of an injected REST, QUIC or
+MCP transport; for any other injected transport `TenantDEK()` returns an
+`Unimplemented` error.
 
 | Method | Description |
 |--------|-------------|

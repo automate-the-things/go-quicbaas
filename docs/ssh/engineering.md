@@ -95,7 +95,7 @@ feature folder.
 | `Barrier()`, `SealStore()` | [barrier](../barrier/) |
 | `Ceremony()`, `Trust()` | [bootstrap](../bootstrap/) |
 | `Credentials()` | [credentials](../credentials/) |
-| `DEK()`, `TenantDEK()` | [data-encryption-keys](../data-encryption-keys/) |
+| `TenantDEK()` | [data-encryption-keys](../data-encryption-keys/) |
 | `RBAC()` | [authorization](../authorization/) |
 | `Attestation()`, `TPMPolicy()` | [attestation](../attestation/) |
 | `QRDBAudit()` | [audit-logging](../audit-logging/) |

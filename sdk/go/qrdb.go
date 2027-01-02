@@ -202,8 +202,12 @@ type QRDBShareClient = qrdbtransport.ShareClient
 // QRDBTenantClient is a re-export of the qrdb TenantClient interface.
 type QRDBTenantClient = qrdbtransport.TenantClient
 
-// QRDBDEKClient is a re-export of the qrdb DEKClient interface.
-type QRDBDEKClient = qrdbtransport.DEKClient
+// DEKClient is go-qrdb's DEK service: the per-tenant keyring that
+// Security().TenantDEK() returns.
+type DEKClient = qrdbtransport.DEKClient
+
+// QRDBDEKClient is a second name for DEKClient.
+type QRDBDEKClient = DEKClient
 
 // QRDBEmbeddingClient is a re-export of go-qrdb's EmbeddingClient interface:
 // go-qrdb's embedding service (Embed, BatchEmbed, ListEmbeddingModels).
