@@ -29,9 +29,11 @@ type MockL2Cache struct {
 	closed    bool
 }
 
-// mockEntry represents a cached entry with expiration.
+// mockEntry represents a cached entry with expiration. ttl is the time to live
+// that Set was given.
 type mockEntry struct {
 	value     []byte
+	ttl       time.Duration
 	expiresAt time.Time
 }
 
@@ -95,6 +97,7 @@ func (m *MockL2Cache) Set(ctx context.Context, key string, value []byte, ttl tim
 
 	entry := &mockEntry{
 		value: valueCopy,
+		ttl:   ttl,
 	}
 
 	if ttl > 0 {
