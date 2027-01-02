@@ -343,6 +343,9 @@ func sdlcBindingToProto(b *sdlc.ProjectBinding) *pb.ProjectBinding {
 		OpenPrCap:          int32(b.OpenPRCap),
 		Hooks:              sdlcHooksToProto(b.Hooks),
 		Autonomy:           b.Autonomy,
+		Telemetry:          sdlcTelemetryToProto(b.Telemetry),
+		ManagedSettings:    sdlcManagedSettingsToProto(b.ManagedSettings),
+		SecurityScan:       sdlcSecurityScanToProto(b.SecurityScan),
 		Clustering:         &pb.ClusteringPolicy{Disabled: b.Clustering.Disabled, MaxSize: int32(b.Clustering.MaxSize)},
 		Triage:             agentRefToProto(b.Triage),
 		Strategy:           b.Strategy,
@@ -400,6 +403,9 @@ func sdlcBindingFromProto(p *pb.ProjectBinding) *sdlc.ProjectBinding {
 	b.OpenPRCap = int(p.OpenPrCap)
 	b.Hooks = sdlcHooksFromProto(p.Hooks)
 	b.Autonomy = p.Autonomy
+	b.Telemetry = sdlcTelemetryFromProto(p.Telemetry)
+	b.ManagedSettings = sdlcManagedSettingsFromProto(p.ManagedSettings)
+	b.SecurityScan = sdlcSecurityScanFromProto(p.SecurityScan)
 	if p.Clustering != nil {
 		b.Clustering = sdlc.ClusteringPolicy{Disabled: p.Clustering.Disabled, MaxSize: int(p.Clustering.MaxSize)}
 	}
@@ -419,6 +425,51 @@ func sdlcBindingFromProto(p *pb.ProjectBinding) *sdlc.ProjectBinding {
 		}
 	}
 	return b
+}
+
+// sdlcTelemetryFromProto maps the session telemetry off the wire; no message
+// is no telemetry.
+func sdlcTelemetryFromProto(p *pb.SessionTelemetryPolicy) sdlc.SessionTelemetryPolicy {
+	return sdlc.SessionTelemetryPolicy{Endpoint: p.GetEndpoint(), Protocol: p.GetProtocol()}
+}
+
+// sdlcTelemetryToProto maps the session telemetry onto the wire; a binding
+// without any sends no message.
+func sdlcTelemetryToProto(t sdlc.SessionTelemetryPolicy) *pb.SessionTelemetryPolicy {
+	if t == (sdlc.SessionTelemetryPolicy{}) {
+		return nil
+	}
+	return &pb.SessionTelemetryPolicy{Endpoint: t.Endpoint, Protocol: t.Protocol}
+}
+
+// sdlcManagedSettingsFromProto maps the deny rules off the wire; no message
+// is no rules.
+func sdlcManagedSettingsFromProto(p *pb.ManagedSettingsPolicy) sdlc.ManagedSettingsPolicy {
+	return sdlc.ManagedSettingsPolicy{Deny: append([]string(nil), p.GetDeny()...)}
+}
+
+// sdlcManagedSettingsToProto maps the deny rules onto the wire; a binding
+// without any sends no message.
+func sdlcManagedSettingsToProto(m sdlc.ManagedSettingsPolicy) *pb.ManagedSettingsPolicy {
+	if len(m.Deny) == 0 {
+		return nil
+	}
+	return &pb.ManagedSettingsPolicy{Deny: append([]string(nil), m.Deny...)}
+}
+
+// sdlcSecurityScanFromProto maps the weekly security scan off the wire; no
+// message is no scan.
+func sdlcSecurityScanFromProto(p *pb.SecurityScanPolicy) sdlc.SecurityScanPolicy {
+	return sdlc.SecurityScanPolicy{Weekly: p.GetWeekly(), Labels: append([]string(nil), p.GetLabels()...)}
+}
+
+// sdlcSecurityScanToProto maps the weekly security scan onto the wire; a
+// binding without one sends no message.
+func sdlcSecurityScanToProto(s sdlc.SecurityScanPolicy) *pb.SecurityScanPolicy {
+	if !s.Weekly && len(s.Labels) == 0 {
+		return nil
+	}
+	return &pb.SecurityScanPolicy{Weekly: s.Weekly, Labels: append([]string(nil), s.Labels...)}
 }
 
 // sdlcHooksFromProto maps the hook settings off the wire; no message is no

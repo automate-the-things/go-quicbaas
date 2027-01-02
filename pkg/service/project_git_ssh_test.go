@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/fips140"
 	"crypto/rand"
 	"errors"
 	"io"
@@ -84,6 +85,19 @@ type gitSSHTestServer struct {
 
 // newGitSSHTestServer starts a server for repoDir that accepts only the key
 // allowed. It stops when the test ends.
+// applyGitSSHTestFIPSAlgorithms limits the server's key exchanges, ciphers and
+// MACs to FIPS-approved members when the process runs in FIPS 140-3 mode:
+// x/crypto/ssh's defaults put X25519 first, which the Go Cryptographic Module
+// refuses in FIPS 140-only mode. Outside FIPS mode the defaults stay.
+func applyGitSSHTestFIPSAlgorithms(cfg *ssh.ServerConfig) {
+	if !fips140.Enabled() {
+		return
+	}
+	cfg.KeyExchanges = []string{ssh.KeyExchangeECDHP256, ssh.KeyExchangeECDHP384, ssh.KeyExchangeECDHP521}
+	cfg.Ciphers = []string{ssh.CipherAES256CTR, ssh.CipherAES192CTR, ssh.CipherAES128CTR}
+	cfg.MACs = []string{ssh.HMACSHA512ETM, ssh.HMACSHA256ETM, ssh.HMACSHA512, ssh.HMACSHA256}
+}
+
 func newGitSSHTestServer(t *testing.T, repoDir string, allowed ssh.PublicKey) *gitSSHTestServer {
 	t.Helper()
 	srv := &gitSSHTestServer{t: t, repoDir: repoDir}
@@ -95,11 +109,7 @@ func newGitSSHTestServer(t *testing.T, repoDir string, allowed ssh.PublicKey) *g
 			return nil, errors.New("unknown key")
 		},
 	}
-	// The module refuses x/crypto/ssh's first choices under fips140=only, so
-	// the server offers approved algorithms, which every OpenSSH client offers.
-	srv.config.KeyExchanges = []string{ssh.KeyExchangeECDHP256}
-	srv.config.Ciphers = []string{ssh.CipherAES256CTR}
-	srv.config.MACs = []string{ssh.HMACSHA256ETM}
+	applyGitSSHTestFIPSAlgorithms(srv.config)
 	srv.config.AddHostKey(newGitSSHTestSigner(t))
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -133,6 +143,11 @@ func (s *gitSSHTestServer) handleConn(conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	_, chans, reqs, err := ssh.NewServerConn(conn, s.config)
 	if err != nil {
+		// A connection the test's own cleanup closes is no fault; any other
+		// failed handshake names its cause, such as a refused algorithm.
+		if !errors.Is(err, net.ErrClosed) {
+			s.t.Errorf("ssh handshake: %v", err)
+		}
 		return
 	}
 	s.wg.Add(1)

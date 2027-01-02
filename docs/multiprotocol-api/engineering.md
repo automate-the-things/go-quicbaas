@@ -194,7 +194,7 @@ QuicBaaS uses Go build tags to choose the features of a binary. The Makefile set
 | `quicbaas_mqtt` | ON | MQTT 3.1.1 and 5.0 over WebSocket |
 | `quicbaas_amqp` | ON | AMQP 0-9-1 over WebSocket |
 | `quicbaas_stomp` | ON | STOMP 1.2 over WebSocket |
-| `quicbaas_signal` | OFF | Signal bridge (`pkg/signal`, `quicbaas signalbridge`); the Makefile sets it only in the test tag list |
+| `quicbaas_signal` | OFF | Signal bridge (`pkg/signal`, `quicbaas signalbridge`) and, in `quicbaasd`, the first responder's Signal channel (`signal_recipients`); the Makefile sets it only in the test tag list |
 | `kubernetes` | OFF | CRI endpoint and Kubernetes adapters (`pkg/kubernetes`); `GO_BUILD_TAGS=kubernetes` adds it |
 | `quicbaas_plugin_host` | OFF | Plugin host (`pkg/pluginhost`); the Makefile sets it only in the test tag list |
 | `gpu` | OFF | Leaves out the stub that refuses GPU vector indexes; also gates the GPU agent tests |

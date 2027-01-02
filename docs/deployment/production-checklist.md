@@ -27,7 +27,7 @@ A step-by-step checklist for deploying QuicBaaS in production environments.
 
 ### 1.2 Software Prerequisites
 
-- [ ] Operating system: Linux (kernel 4.15+), or macOS for development
+- [ ] Operating system: Linux (kernel 4.15+)
 - [ ] Go runtime not required (statically compiled binary)
 - [ ] Required utilities installed: `curl`, `openssl`
 - [ ] System time synchronized via NTP
