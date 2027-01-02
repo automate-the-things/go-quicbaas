@@ -499,27 +499,23 @@ func (m *Manager) notify(key, value, prevValue []byte, revision, version int64, 
 		return
 	}
 
-	// Get event from pool
-	event, ok := m.eventPool.Get().(*WatchEvent)
-	if !ok {
-		event = &WatchEvent{}
-	}
-	event.Type = eventType
-	event.Kv = &KeyValue{
-		Key:         key,
-		Value:       value,
-		ModRevision: revision,
-		Version:     version,
+	// The event each matching watch gets its own copy of (see sendEvent)
+	event := &WatchEvent{
+		Type: eventType,
+		Kv: &KeyValue{
+			Key:         key,
+			Value:       value,
+			ModRevision: revision,
+			Version:     version,
+		},
+		Revision: revision,
 	}
 	if prevValue != nil {
 		event.PrevKv = &KeyValue{
 			Key:   key,
 			Value: prevValue,
 		}
-	} else {
-		event.PrevKv = nil
 	}
-	event.Revision = revision
 
 	// Check exact watches in the shard for this key
 	shard := m.getShard(key)
@@ -548,6 +544,9 @@ func (m *Manager) notify(key, value, prevValue []byte, revision, version int64, 
 // sendEvent sends an event to a watch with reliability guarantee.
 // This provides "Reliable" guarantee - events are never dropped.
 // Uses blocking send to ensure delivery (with large buffer to prevent blocking in practice).
+//
+// The watch is queued an event of its own, never the caller's: whoever delivers
+// it returns it to the pool, and a later notification then overwrites it.
 func (m *Manager) sendEvent(w *Watch, event *WatchEvent) {
 	// Apply filters
 	if (event.Type == PUT && w.Filters.NoPut) ||
@@ -555,16 +554,14 @@ func (m *Manager) sendEvent(w *Watch, event *WatchEvent) {
 		return
 	}
 
-	// Prepare event for this watch
-	eventToSend := event
-
 	// For delta mode, compute delta and create a new event
+	var eventToSend *WatchEvent
 	if w.deltaMode && m.deltaComputer != nil {
-		deltaEvent := m.computeDeltaEvent(w, event)
-		if deltaEvent != nil {
-			eventToSend = deltaEvent
-		}
+		eventToSend = m.computeDeltaEvent(w, event)
 		// If delta computation failed, fall through to send full value
+	}
+	if eventToSend == nil {
+		eventToSend = m.copyEvent(event)
 	}
 
 	// Blocking send to ensure reliability ("Reliable" guarantee)
@@ -574,8 +571,19 @@ func (m *Manager) sendEvent(w *Watch, event *WatchEvent) {
 		// Successfully queued
 	case <-w.ctx.Done():
 		// Watch cancelled - return event to pool
-		m.eventPool.Put(event)
+		m.eventPool.Put(eventToSend)
 	}
+}
+
+// copyEvent copies an event into one from the pool, overwriting every field.
+// The key values are shared: nothing writes to them after notify.
+func (m *Manager) copyEvent(event *WatchEvent) *WatchEvent {
+	copied, ok := m.eventPool.Get().(*WatchEvent)
+	if !ok {
+		copied = &WatchEvent{}
+	}
+	*copied = *event
+	return copied
 }
 
 // computeDeltaEvent computes a delta event for a delta-mode watch.
