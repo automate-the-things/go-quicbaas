@@ -465,6 +465,133 @@ func TestCreateApp_FailedWriteTakesTheRecordBack(t *testing.T) {
 	}
 }
 
+// firstWriteFaultKV fails the first guarded write of key and serves everything
+// else.
+type firstWriteFaultKV struct {
+	guardedStoreKV
+	key    string
+	failed bool
+}
+
+func (f *firstWriteFaultKV) fault(key string) error {
+	if key != f.key || f.failed {
+		return nil
+	}
+	f.failed = true
+	return errWriteFault
+}
+
+func (f *firstWriteFaultKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if err := f.fault(key); err != nil {
+		return false, err
+	}
+	return f.guardedStoreKV.PutIfAbsent(ctx, key, value)
+}
+
+func (f *firstWriteFaultKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if err := f.fault(key); err != nil {
+		return false, err
+	}
+	return f.guardedStoreKV.CompareAndSwap(ctx, key, expected, next)
+}
+
+// TestCreateApp_FailedWriteKeepsAStaleCopyOut proves a create that fails at the
+// owner entry does not bring back a full copy its tenant no longer lists, also
+// when a second fault stops the rollback at any step.
+func TestCreateApp_FailedWriteKeepsAStaleCopyOut(t *testing.T) {
+	const clientID = "portal-client"
+	ctx := context.Background()
+	for name, second := range map[string]func(guardedStoreKV) guardedStoreKV{
+		"rollback done": func(kv guardedStoreKV) guardedStoreKV { return kv },
+		"legacy marker written": func(kv guardedStoreKV) guardedStoreKV {
+			return &writeFaultKV{guardedStoreKV: kv, key: legacyAppKey(clientID)}
+		},
+		"record marker removed": func(kv guardedStoreKV) guardedStoreKV {
+			return &deleteFaultKV{guardedStoreKV: kv, key: appKey("t1", clientID)}
+		},
+		"legacy marker removed": func(kv guardedStoreKV) guardedStoreKV {
+			return &deleteFaultKV{guardedStoreKV: kv, key: legacyAppKey(clientID)}
+		},
+		"index entry removed": func(kv guardedStoreKV) guardedStoreKV {
+			return &deleteFaultKV{guardedStoreKV: kv, key: appTenantKey("t1", clientID)}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kv := newMockKVStore()
+			storage := NewBackendStorage(kv)
+			stale := putSecretApp(t, kv, "t1", legacyAppKey(clientID), clientID)
+			if err := kv.Delete(ctx, appTenantKey("t1", clientID)); err != nil {
+				t.Fatalf("Delete: %v", err)
+			}
+			requireNoAuth(t, storage, clientID, stale)
+
+			for range 2 {
+				plaintext, digest := newSecret(t)
+				broken := NewBackendStorage(&firstWriteFaultKV{guardedStoreKV: second(guardedStore(t, kv)), key: legacyAppKey(clientID)})
+				err := broken.CreateApp(ctx, &Application{ClientID: clientID, TenantID: "t1", ClientSecret: digest})
+				if !errors.Is(err, errWriteFault) {
+					t.Fatalf("CreateApp = %v, want the store's fault", err)
+				}
+				requireNoAuth(t, storage, clientID, stale, plaintext)
+			}
+			if left := len(kv.(*mockKVStore).data); name == "rollback done" && left != 0 {
+				t.Errorf("%d keys are left, want none", left)
+			}
+
+			secret := createSecretApp(t, storage, "t1", clientID)
+			if !validByID(storage, clientID, secret) || !validInTenant(t, storage, "t1", clientID, secret) {
+				t.Error("the application of the repeated create does not authenticate")
+			}
+			requireNoAuth(t, storage, clientID, stale)
+			if err := storage.DeleteAppByTenant(ctx, "t1", clientID); err != nil {
+				t.Fatalf("DeleteAppByTenant: %v", err)
+			}
+			requireNoAuth(t, storage, clientID, stale, secret)
+			if left := len(kv.(*mockKVStore).data); left != 0 {
+				t.Errorf("%d keys are left after the delete, want none", left)
+			}
+		})
+	}
+}
+
+// TestCreateApp_FailedWriteKeepsAVouchedCopy proves the same failed create
+// leaves a full copy its tenant still lists as it was.
+func TestCreateApp_FailedWriteKeepsAVouchedCopy(t *testing.T) {
+	const clientID = "portal-client"
+	kv := newMockKVStore()
+	storage := NewBackendStorage(kv)
+	secret := putSecretApp(t, kv, "t1", legacyAppKey(clientID), clientID)
+	before := maps.Clone(kv.(*mockKVStore).data)
+	broken := NewBackendStorage(&firstWriteFaultKV{guardedStoreKV: guardedStore(t, kv), key: legacyAppKey(clientID)})
+	err := broken.CreateApp(context.Background(), &Application{ClientID: clientID, TenantID: "t1"})
+	if !errors.Is(err, errWriteFault) {
+		t.Fatalf("CreateApp = %v, want the store's fault", err)
+	}
+	if !maps.EqualFunc(before, kv.(*mockKVStore).data, bytes.Equal) {
+		t.Error("the failed create changed the store")
+	}
+	if !validByID(storage, clientID, secret) || !validInTenant(t, storage, "t1", clientID, secret) {
+		t.Error("the full copy no longer authenticates")
+	}
+}
+
+// TestCreateApp_IndexReadFaultWritesNothing proves a create that cannot tell
+// whether its tenant still lists a full copy stops before its first write.
+func TestCreateApp_IndexReadFaultWritesNothing(t *testing.T) {
+	const clientID = "portal-client"
+	kv := newMockKVStore()
+	putSecretApp(t, kv, "t1", legacyAppKey(clientID), clientID)
+	before := maps.Clone(kv.(*mockKVStore).data)
+	broken := NewBackendStorage(&scopedFaultKV{guardedStoreKV: guardedStore(t, kv), key: appTenantKey("t1", clientID)})
+	err := broken.CreateApp(context.Background(), &Application{ClientID: clientID, TenantID: "t1"})
+	if err == nil || dberrors.IsNotFound(err) || errors.Is(err, ErrAlreadyExists) {
+		t.Errorf("CreateApp = %v, want the store's fault", err)
+	}
+	if !maps.EqualFunc(before, kv.(*mockKVStore).data, bytes.Equal) {
+		t.Error("the refused create changed the store")
+	}
+}
+
 // TestCreateApp_TakenIDIsAlreadyExists proves a create over a record of the
 // tenant changes nothing.
 func TestCreateApp_TakenIDIsAlreadyExists(t *testing.T) {
