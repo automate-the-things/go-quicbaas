@@ -247,6 +247,69 @@ func TestObjectStorageAdminRESTReadsSnakeCaseReplies(t *testing.T) {
 	}
 }
 
+// TestObjectStorageAdminRESTStorageStatsKeepArrayShape reads statistics
+// replies without any entry: an empty array stays an empty array, and a field
+// the server left out or answered with null stays nil.
+func TestObjectStorageAdminRESTStorageStatsKeepArrayShape(t *testing.T) {
+	cases := []struct {
+		name     string
+		reply    string
+		wantNil  bool
+		wantJSON string
+	}{
+		{name: "empty arrays", reply: `{"total_bytes":1,"backend_stats":[],"tenant_stats":[]}`, wantJSON: "[]"},
+		{name: "null elements", reply: `{"total_bytes":1,"backend_stats":[null],"tenant_stats":[null]}`, wantJSON: "[]"},
+		{name: "absent fields", reply: `{"total_bytes":1}`, wantNil: true, wantJSON: "null"},
+		{name: "null fields", reply: `{"total_bytes":1,"backend_stats":null,"tenant_stats":null}`, wantNil: true, wantJSON: "null"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if _, err := w.Write([]byte(tc.reply)); err != nil {
+					t.Errorf("write: %v", err)
+				}
+			}))
+			defer server.Close()
+			tr := newTestTransport(t, server)
+			defer tr.Close()
+
+			got, err := tr.Request(context.Background(), "quicbaas.ObjectStorageAdmin", "GetStorageStats",
+				&osadmin.GetStorageStatsRequest{})
+			if err != nil {
+				t.Fatalf("Request: %v", err)
+			}
+			stats, ok := got.(*osadmin.GetStorageStatsResponse)
+			if !ok {
+				t.Fatalf("reply type = %T", got)
+			}
+			if stats.TotalBytes != 1 {
+				t.Errorf("TotalBytes = %d, want 1", stats.TotalBytes)
+			}
+			if (stats.BackendStats == nil) != tc.wantNil || len(stats.BackendStats) != 0 {
+				t.Errorf("BackendStats = %#v, want nil %t and no entry", stats.BackendStats, tc.wantNil)
+			}
+			if (stats.TenantStats == nil) != tc.wantNil || len(stats.TenantStats) != 0 {
+				t.Errorf("TenantStats = %#v, want nil %t and no entry", stats.TenantStats, tc.wantNil)
+			}
+
+			encoded, err := json.Marshal(stats)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			for _, key := range []string{"BackendStats", "TenantStats"} {
+				if string(fields[key]) != tc.wantJSON {
+					t.Errorf("marshalled %s = %s, want %s", key, fields[key], tc.wantJSON)
+				}
+			}
+		})
+	}
+}
+
 func TestObjectStorageAdminRESTServerError(t *testing.T) {
 	for _, tc := range objectStorageAdminCases() {
 		t.Run(tc.method, func(t *testing.T) {

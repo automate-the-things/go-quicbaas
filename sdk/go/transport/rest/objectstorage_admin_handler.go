@@ -85,6 +85,13 @@ func (r *objectStorageAdminGetStorageStatsReply) toSDK() *osadmin.GetStorageStat
 		HealthyBackends: r.HealthyBackends,
 		CalculatedAt:    r.CalculatedAt,
 	}
+	// An empty array stays an empty array; a field the server left out stays nil.
+	if r.BackendStats != nil {
+		out.BackendStats = make([]*osadmin.BackendInfo, 0, len(r.BackendStats))
+	}
+	if r.TenantStats != nil {
+		out.TenantStats = make([]*osadmin.TenantUsage, 0, len(r.TenantStats))
+	}
 	for _, b := range r.BackendStats {
 		if b == nil {
 			continue
