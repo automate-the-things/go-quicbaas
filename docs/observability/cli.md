@@ -1,55 +1,57 @@
 # Observability — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-12-27
-> Feature folder: `docs/observability/`.
+> **Status: NORMATIVE** · Last verified: 2026-12-23
+> Logging and tracing flags, and how to read health from a shell.
 
-**No dedicated command group.** There is no `quicbaas health`, no
-`quicbaas metrics` and no `quicbaas logs` verb.
+There is no `quicbaas health`, `quicbaas metrics` or `quicbaas logs` verb.
 
-Observability surfaces at the CLI in two other shapes.
+## Logging flags
 
-## Root persistent flags that control logging
-
-Declared on the root command, so they apply to every command:
+`quicbaas` and `quicbaasd` have the same two flags on every command:
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--log-level` | string | `info` | `trace`, `debug`, `info`, `warn`, `error`, `fatal`, `panic` |
-| `--log-file` | string | none | Path to append to; default is stderr for `quicbaas`, stdout for `quicbaasd` |
+| `--log-level` | string | `info` | Lowest level that is written |
+| `--log-file` | string | none | File to append to. Without it `quicbaas` writes to stderr and `quicbaasd` to stdout |
 
-`quicbaasd` carries the same two flags. The log file is appended to, so you can
-`tail -f` it.
+`quicbaas` accepts `trace`, `debug`, `info`, `warn`, `error`, `fatal` and
+`panic`. The help text of `quicbaasd` lists the same levels, but the server
+starts only with `debug`, `info`, `warn` or `error`.
 
 ```bash
-quicbaas --log-level debug iam user list
+quicbaas --log-level debug cluster status
 quicbaasd start --log-level debug --log-file /var/log/quicbaas/quicbaasd.log
 ```
 
-## Root persistent flags that control tracing
+`quicbaasd` stops with `Failed to initialize logger` when it cannot open the
+file.
 
-These flags are on `quicbaas` only.
+## Tracing flags
 
-Tracing needs the `otel` build tag; a binary without it compiles
-`cmd/quicbaas/tracing_no_otel.go`, a no-op that ignores these settings. Each
-setting is read through viper, so a flag beats its environment variable, which
-beats the config-file key, which beats the default:
+These flags belong to `quicbaas` only. They work in a binary built with the
+`otel` build tag. The project's build targets do not set that tag, and without
+it the flags are accepted and do nothing.
+
+With the tag, the flags set up an exporter. Spans are created only by the REST
+and gRPC server code, so a command that calls a server exports no span of its
+own.
+
+A flag wins over its environment variable, which wins over the configuration
+key, which wins over the default:
 
 | Flag | Environment | Config key | Default |
 |---|---|---|---|
 | `--tracing-enabled` | `QUICBAAS_TRACING_ENABLED` | `tracing.enabled` | `false` |
-| `--tracing-exporter` | `QUICBAAS_TRACING_EXPORTER` | `tracing.exporter` | `stdout`; the other value is `otlpgrpc` |
+| `--tracing-exporter` | `QUICBAAS_TRACING_EXPORTER` | `tracing.exporter` | `stdout` (or `otlpgrpc`) |
 | `--otlp-endpoint` | `QUICBAAS_OTLP_ENDPOINT` | `tracing.otlp_endpoint` | `localhost:4317` |
 | `--tracing-service-name` | `QUICBAAS_TRACING_SERVICE_NAME` | `tracing.service_name` | `quicbaas` |
 
-```bash
-quicbaas --tracing-enabled --tracing-exporter otlpgrpc \
-  --otlp-endpoint collector.example.com:4317 iam user list
-```
+Any exporter value other than `otlpgrpc` means `stdout`. The connection to the
+collector does not use TLS.
 
-## Reading health from the command line
+## Read health
 
-Use `curl` against the unauthenticated probes on the REST port (default
-`8443`):
+The probes need no login:
 
 ```bash
 curl -fsS https://quicbaas.example.com:8443/api/v1/health
@@ -57,29 +59,20 @@ curl -fsS https://quicbaas.example.com:8443/api/v1/health/live
 curl -fsS https://quicbaas.example.com:8443/api/v1/health/ready
 ```
 
-`-f` makes `curl` exit non-zero on a status of 400 or above, which is what a supervisor script
-wants. Do not use liveness where you mean readiness: a sealed or bootstrapping
-server is **live and not ready**, and probing the wrong one restarts a process
-that was about to come up.
-
-Health is also reachable as public MCP tools (`qrdb_health`,
-`quicbaas_liveness`, `quicbaas_readiness`) with no token, which is the route to
-use from an MCP client:
+`-f` makes `curl` exit non-zero when the answer is an error. Over MCP:
 
 ```bash
 quicbaas mcp call quicbaas_readiness
 ```
 
-## Verbs in other groups that report state
-
-These are not observability commands, but they are what an operator reaches for
-next:
+## Related commands
 
 ```bash
-quicbaas cluster status         # membership and leadership
-quicbaas scheduler status       # whether this node runs the timetable
-quicbaas cache stats            # cache hit rate and evictions
-quicbaas msg dedup-stats <ch>   # messaging deduplication counters
+quicbaas cluster status            # nodes and leaders
+quicbaas barrier status            # sealed or unsealed
+quicbaas scheduler status          # state of the job scheduler
+quicbaas msg dedup-stats orders    # deduplication counters of one channel
 ```
 
-Each is documented in its own feature's `cli.md`.
+Each has its own page: [cluster](../cluster/cli.md),
+[barrier](../barrier/cli.md), [scheduler](../scheduler/cli.md).

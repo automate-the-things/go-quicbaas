@@ -299,12 +299,14 @@ barrier_curl() {
 # barrier_status_body NODE prints the JSON body of NODE's
 # /api/v1/barrier/status. The sealed window serves that route to anyone; once
 # the barrier is unsealed the node boots in full and the route asks for a
-# credential, so a 401 or 403 answer returns 2: the node is unsealed. Any
-# other answer returns 1 and prints why instead: "status CODE" for its HTTP
-# status, "no-status(curl EXIT)" when barrier_curl failed. The body is not
-# printed then.
+# credential. A 401 or 403 alone does not say so: it returns 2, "the node is
+# unsealed", only when the node also answers /api/v1/version, which is public
+# and which a sealed node answers 503 (readiness and health are served sealed
+# too, so they do not tell). Any other answer returns 1 and prints why instead:
+# "status CODE" for its HTTP status, with "version CODE" after a refusal, or
+# "no-status(curl EXIT)" when barrier_curl failed. The body is not printed then.
 barrier_status_body() {
-    local limit response status rc
+    local limit response status version rc
 
     if ! limit=$(probe_limit); then
         echo "no-status(no time left)"
@@ -318,7 +320,15 @@ barrier_status_body() {
     status=${response##*$'\n'}
     case $status in
     200) printf '%s' "${response%$'\n'*}" ;;
-    401 | 403) return 2 ;;
+    401 | 403)
+        version=000
+        if limit=$(probe_limit); then
+            version=$(barrier_curl "$limit" "$1" /api/v1/version -o /dev/null -w '%{http_code}' </dev/null) || version=000
+        fi
+        [ "$version" != 200 ] || return 2
+        echo "status ${status}, version ${version}"
+        return 1
+        ;;
     *)
         echo "status ${status}"
         return 1
@@ -340,8 +350,8 @@ barrier_post() {
     echo "${code:-000}"
 }
 
-# barriers_unsealed NODE... succeeds when every NODE's system barrier reports
-# unsealed; barrier_curl says what a NODE is. A node reads no seal credential
+# barriers_unsealed NODE... succeeds when every NODE gives a positive answer that
+# its system barrier is unsealed; barrier_curl says what a NODE is. A node reads no seal credential
 # (docs/SPEC.md, node-package): with no TPM it starts sealed, so this gate,
 # acting as the operator, initialises a barrier that never was with
 # WAIT_STACK_SEAL_PASSPHRASE and unseals an initialised one with it, over the

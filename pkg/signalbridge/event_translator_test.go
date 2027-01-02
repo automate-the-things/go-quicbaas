@@ -198,34 +198,65 @@ func TestEventTranslator_ToolResultError(t *testing.T) {
 	}
 }
 
-// TestEventTranslator_AttachmentPromotion verifies that tool results
-// over 2MB are attached instead of inlined.
-func TestEventTranslator_AttachmentPromotion(t *testing.T) {
+// TestEventTranslator_ResultOverTheLimit holds what the user is told about a
+// tool result over 2 MiB: its size and that it is not sent. Nothing is handed
+// to the sender that the message does not carry.
+func TestEventTranslator_ResultOverTheLimit(t *testing.T) {
+	big := strings.Repeat("a", maxToolResult+1)
+	for _, tc := range []struct {
+		name    string
+		isError bool
+		want    string
+	}{
+		{"result", false, "→ (2097153 bytes, not sent: over the 2 MiB limit)"},
+		{"error", true, "❌ ERROR (2097153 bytes, not sent: over the 2 MiB limit)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr, sender, _ := newTestTranslator(t)
+			res := orchestration.SessionEvent{
+				Kind: orchestration.KindToolResult,
+				ToolResult: &orchestration.ToolResultPayload{
+					InvocationID: "inv",
+					Content:      big,
+					IsError:      tc.isError,
+				},
+			}
+			if err := tr.Translate(context.Background(), "c", ConversationDM, envelopeFor(t, 1, res)); err != nil {
+				t.Fatalf("translate: %v", err)
+			}
+			if len(sender.sends) != 1 {
+				t.Fatalf("want 1 send got %d", len(sender.sends))
+			}
+			m := sender.sends[0]
+			if m.Body != tc.want {
+				t.Fatalf("body = %.200q, want %q", m.Body, tc.want)
+			}
+			if len(m.Attachments) != 0 {
+				t.Fatalf("%d attachments handed over that are never sent", len(m.Attachments))
+			}
+		})
+	}
+}
+
+// TestEventTranslator_ResultAtTheLimit shows the start of a result of exactly
+// 2 MiB and marks the cut.
+func TestEventTranslator_ResultAtTheLimit(t *testing.T) {
 	tr, sender, _ := newTestTranslator(t)
-	ctx := context.Background()
-	big := strings.Repeat("a", attachmentPromotionThreshold+1)
 	res := orchestration.SessionEvent{
 		Kind: orchestration.KindToolResult,
 		ToolResult: &orchestration.ToolResultPayload{
 			InvocationID: "inv",
-			Content:      big,
+			Content:      strings.Repeat("a", maxToolResult),
 		},
 	}
-	if err := tr.Translate(ctx, "c", ConversationDM, envelopeFor(t, 1, res)); err != nil {
+	if err := tr.Translate(context.Background(), "c", ConversationDM, envelopeFor(t, 1, res)); err != nil {
 		t.Fatalf("translate: %v", err)
 	}
 	if len(sender.sends) != 1 {
 		t.Fatalf("want 1 send got %d", len(sender.sends))
 	}
-	m := sender.sends[0]
-	if len(m.Attachments) != 1 {
-		t.Fatalf("expected attachment got %d", len(m.Attachments))
-	}
-	if m.Attachments[0].Size != int64(len(big)) {
-		t.Fatalf("size mismatch: got %d", m.Attachments[0].Size)
-	}
-	if strings.Contains(m.Body, "aaaaaaaaaa") {
-		t.Fatalf("body should not inline large content: %q", m.Body)
+	if want := "→ " + strings.Repeat("a", maxInlineToolResult) + "…"; sender.sends[0].Body != want {
+		t.Fatalf("body = %.200q, want the first %d bytes and an ellipsis", sender.sends[0].Body, maxInlineToolResult)
 	}
 }
 
