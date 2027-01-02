@@ -317,7 +317,8 @@ A document raises an isolation floor and never lowers one:
 
 The evaluator (`pkg/policy/pluginadmission`) decides the first seven rows. The
 others are validated and kept in the signed document; it does not decide them.
-It decides on the facts of a verified package and verifies no signature.
+It decides on the facts of a verified package and verifies no signature. A
+package without a verified signature is refused, whatever the document says.
 
 With no document written the built-in default decides: only a package of ours
 is admitted, with a transparency-log entry and provenance, at the isolation
