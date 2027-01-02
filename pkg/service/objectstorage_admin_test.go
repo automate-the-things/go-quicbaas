@@ -1024,28 +1024,18 @@ func TestRunGarbageCollection_ServiceClosed(t *testing.T) {
 // GetGarbageCollectionProgress Tests
 // =============================================================================
 
-func TestGetGarbageCollectionProgress_Success(t *testing.T) {
-	svc, _, backendMgr := createTestAdminService(t)
+// runGCToEnd starts a dry run on the backend and returns its progress once the
+// operation, which runs in the background, has ended.
+func runGCToEnd(t *testing.T, svc *objectStorageAdminService, backend string) *GetGarbageCollectionProgressResponse {
+	t.Helper()
 	ctx := tenantctx.WithSystem(context.Background())
-
-	// Add a backend
-	backendMgr.AddBackend("test-backend", nil, &catalog.BackendConfig{Type: "local"})
-
-	// Start a GC operation
-	gcReq := &RunGarbageCollectionRequest{
-		Backends: []string{"test-backend"},
+	gcResp, err := svc.RunGarbageCollection(ctx, &RunGarbageCollectionRequest{
+		Backends: []string{backend},
 		DryRun:   true,
-	}
-
-	gcResp, err := svc.RunGarbageCollection(ctx, gcReq)
+	})
 	require.NoError(t, err)
 
-	req := &GetGarbageCollectionProgressRequest{
-		OperationID: gcResp.OperationID,
-	}
-
-	// The operation runs in the background: ask for its progress until it
-	// has ended.
+	req := &GetGarbageCollectionProgressRequest{OperationID: gcResp.OperationID}
 	var resp *GetGarbageCollectionProgressResponse
 	poll.Until(t, 30*time.Second, func() bool {
 		resp, err = svc.GetGarbageCollectionProgress(ctx, req)
@@ -1053,6 +1043,29 @@ func TestGetGarbageCollectionProgress_Success(t *testing.T) {
 	}, "the garbage collection never ended")
 	require.NoError(t, err)
 	assert.Equal(t, gcResp.OperationID, resp.OperationID)
+	return resp
+}
+
+func TestGetGarbageCollectionProgress_Success(t *testing.T) {
+	svc, catalogMgr, stores := gcFixture(t, "test-backend")
+	gcPutObject(t, stores["test-backend"], "ref-1", 10, time.Now().Add(-2*time.Hour))
+	gcCatalogRef(catalogMgr, "a.txt", "test-backend", "ref-1")
+
+	resp := runGCToEnd(t, svc, "test-backend")
+	assert.Equal(t, GCStatusCompleted, resp.Status)
+	assert.Empty(t, resp.Error)
+	assert.Equal(t, int64(1), resp.ObjectsScanned)
+	assert.NotZero(t, resp.CompletedAt)
+}
+
+func TestGetGarbageCollectionProgress_BackendWithoutStoreFails(t *testing.T) {
+	svc, _, backendMgr := createTestAdminService(t)
+	backendMgr.AddBackend("test-backend", nil, &catalog.BackendConfig{Type: "local"})
+
+	resp := runGCToEnd(t, svc, "test-backend")
+	assert.Equal(t, GCStatusFailed, resp.Status)
+	assert.Contains(t, resp.Error, "backend test-backend: no storage")
+	assert.NotZero(t, resp.CompletedAt)
 }
 
 func TestGetGarbageCollectionProgress_ValidationError_NilRequest(t *testing.T) {
