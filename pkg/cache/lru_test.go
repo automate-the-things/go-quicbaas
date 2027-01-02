@@ -111,6 +111,31 @@ func TestLRUCache_Remove(t *testing.T) {
 	})
 }
 
+func TestLRUCache_RemoveIfExpired(t *testing.T) {
+	cache := NewLRUCache(3)
+	now := time.Now()
+	cache.Add("live", &Entry{Value: []byte("v"), ExpiresAt: now.Add(time.Hour)})
+	cache.Add("expired", &Entry{Value: []byte("v"), ExpiresAt: now.Add(-time.Second)})
+	cache.Add("forever", &Entry{Value: []byte("v")})
+
+	assert.False(t, cache.RemoveIfExpired("absent"))
+	assert.False(t, cache.RemoveIfExpired("live"))
+	assert.False(t, cache.RemoveIfExpired("forever"))
+	assert.Equal(t, 3, cache.Len(), "a live entry was removed")
+
+	assert.True(t, cache.RemoveIfExpired("expired"))
+	assert.False(t, cache.Contains("expired"))
+	assert.False(t, cache.RemoveIfExpired("expired"), "an entry is removed only once")
+	assert.True(t, cache.Contains("live"))
+	assert.True(t, cache.Contains("forever"))
+
+	// The check of "live" did not count as a use: it is still the least
+	// recently used entry.
+	oldest, _, ok := cache.GetOldest()
+	require.True(t, ok)
+	assert.Equal(t, "live", oldest)
+}
+
 func TestLRUCache_LRUEviction(t *testing.T) {
 	cache := NewLRUCache(3)
 
