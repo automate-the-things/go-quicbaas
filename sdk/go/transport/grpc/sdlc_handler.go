@@ -655,7 +655,7 @@ func sdlcDeliveryFromProto(p *pb.Delivery) *sdlc.Delivery {
 	d := &sdlc.Delivery{
 		TaskID: p.TaskId, ProjectID: p.ProjectId, Attempt: int(p.Attempt), Branch: p.Branch, Base: p.Base,
 		Target: p.Target, RequiresPullRequest: p.RequiresPullRequest, DeleteAfterMerge: p.DeleteAfterMerge,
-		HeadSHA: p.HeadSha, WorkDir: p.WorkDir, Version: p.Version,
+		HeadSHA: p.HeadSha, WorkDir: p.WorkDir, Version: p.Version, ReviewRoundBonus: int(p.ReviewRoundBonus),
 		CreatedAt: timeFromUnix(p.CreatedAtUnix), UpdatedAt: timeFromUnix(p.UpdatedAtUnix),
 	}
 	if p.PullRequest != nil {

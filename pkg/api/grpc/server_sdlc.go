@@ -771,7 +771,8 @@ func deliveryToProto(d *sdlc.Delivery) *pb.Delivery {
 			Number: int32(d.PullRequest.Number), Url: d.PullRequest.URL, State: string(d.PullRequest.State),
 			Title: d.PullRequest.Title, Base: d.PullRequest.Base,
 		},
-		Version: d.Version, CreatedAtUnix: unixOrZero(d.CreatedAt), UpdatedAtUnix: unixOrZero(d.UpdatedAt),
+		ReviewRoundBonus: int32(d.ReviewRoundBonus),
+		Version:          d.Version, CreatedAtUnix: unixOrZero(d.CreatedAt), UpdatedAtUnix: unixOrZero(d.UpdatedAt),
 	}
 	for _, r := range d.Reviews {
 		out.Reviews = append(out.Reviews, &pb.ReviewRecord{

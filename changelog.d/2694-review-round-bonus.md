@@ -2,7 +2,8 @@
 
 - **The extra review rounds of a task live on its delivery record (go-quicbaas#2694).**
   `allow_another_round` raises `review_round_bonus` on the SDLC delivery, which
-  the delivery read over REST and MCP returns; it is no longer a field of the
+  the delivery read returns on every transport, in the Go SDK
+  (`sdlc.Delivery.ReviewRoundBonus`) and in the CLI's JSON and YAML output; it is no longer a field of the
   engine's task. `AgentService.BumpTaskReviewRoundBudget`,
   `TaskStore.BumpReviewRoundBudget`, `Task.ReviewRoundBonus` and
   `orchestration.MaxReviewRoundBonus` are removed, and the
