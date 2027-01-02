@@ -14,6 +14,7 @@
 package messaging
 
 import (
+	"strings"
 	"time"
 )
 
@@ -214,6 +215,33 @@ type Stats struct {
 
 	// BufferUtilization is the current buffer usage as a percentage (0.0 to 1.0).
 	BufferUtilization float64
+}
+
+// tenantKey names one tenant's channel or subscription. The tenant is part of
+// the key, so another tenant's object is absent rather than refused: a lookup
+// for it answers as one for a name nobody has.
+type tenantKey struct {
+	tenant string
+	name   string
+}
+
+// hubKeySeparator divides the tenant from the channel name in a hub key. A
+// channel name cannot hold it (see channelNamePattern).
+const hubKeySeparator = "\x00"
+
+// hubKey returns the key the hub holds the channel under.
+func (k tenantKey) hubKey() string {
+	return k.tenant + hubKeySeparator + k.name
+}
+
+// parseHubKey returns the tenant and the channel name of a hub key. A key with
+// no separator is a plain name, which belongs to no tenant.
+func parseHubKey(key string) tenantKey {
+	i := strings.LastIndex(key, hubKeySeparator)
+	if i < 0 {
+		return tenantKey{name: key}
+	}
+	return tenantKey{tenant: key[:i], name: key[i+len(hubKeySeparator):]}
 }
 
 // ChannelStats contains statistics for a specific channel.

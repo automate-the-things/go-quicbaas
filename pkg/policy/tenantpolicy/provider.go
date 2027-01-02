@@ -12,7 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // Package tenantpolicy gives the orchestrator each tenant's sandbox, trust,
-// sandbox-network and mount policy from the tenant's signed policy documents in its
+// sandbox-network, mount, lifecycle, communication and spend policy from the tenant's signed policy documents in its
 // go-qrdb store, verified through the policy engine on every read. An override can only
 // tighten the server's policy (orchestration.ResolveSandboxMode and
 // ResolveTrustLevel decide that); a document that cannot be read or verified is
@@ -33,11 +33,12 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/mount"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/network"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/sandbox"
+	"github.com/jeremyhahn/go-quicbaas/pkg/policy/spend"
 	"github.com/jeremyhahn/go-quicbaas/pkg/policy/trust"
 )
 
-// DocumentName names the one sandbox, trust, sandbox-network and mount
-// document per tenant.
+// DocumentName names the one document per tenant of each kind this package
+// reads.
 const DocumentName = "default"
 
 // ErrNoStore is New's answer for a nil store.
@@ -75,6 +76,7 @@ var (
 	_ orchestration.TenantMountLookup          = (*Provider)(nil)
 	_ orchestration.TenantCommandLookup        = (*Provider)(nil)
 	_ orchestration.TenantCommunicationLookup  = (*Provider)(nil)
+	_ orchestration.TenantSpendLookup          = (*Provider)(nil)
 )
 
 // New returns a Provider reading from store.
@@ -137,6 +139,21 @@ func (p *Provider) LookupTrustPolicy(ctx context.Context, tenantID string) (*orc
 		return nil, err
 	}
 	return &tp, nil
+}
+
+// LookupSpendLimits returns the limits of the tenant's signed spend document,
+// nil, nil when it has none, or the error that kept it from being read or
+// verified.
+func (p *Provider) LookupSpendLimits(ctx context.Context, tenantID string) (*orchestration.SpendLimits, error) {
+	l, err := p.read(ctx, tenantID, policy.KindSpend)
+	if err != nil || l == nil {
+		return nil, err
+	}
+	limits, err := spend.ParseSpec(l.Document().Spec)
+	if err != nil {
+		return nil, err
+	}
+	return &limits, nil
 }
 
 // DecideSandboxNetwork decides effective, the network the operator resolved
