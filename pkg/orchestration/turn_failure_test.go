@@ -23,8 +23,7 @@ import (
 
 // measuredCredentiallessResult is the VERBATIM result object Claude Code 2.1.251
 // emits when it is spawned with an empty CLAUDE_CONFIG_DIR — the SDLC module's
-// own directory #218 introduced, before it has a credential of its own. Captured
-// 2026-08-30 by running:
+// own directory before it has a credential of its own. Captured by running:
 //
 //	env -i PATH=… HOME=<empty> CLAUDE_CONFIG_DIR=<empty> \
 //	  claude --print --output-format json --model sonnet 'say hi'
@@ -133,11 +132,11 @@ func TestTurnFailureEvidence_PreFirstTurn(t *testing.T) {
 			want: false,
 		},
 		{
-			// A REASON THIS BUILD DOES NOT KNOW IS CHARGED. It used to be
-			// refunded on the strength of the zero usage alone, which is the
-			// wrong direction to be wrong in: a newer CLI could quietly widen
-			// what the SDLC module stops charging for. The class is still surfaced
-			// so an operator sees the name.
+			// A REASON THIS BUILD DOES NOT KNOW IS CHARGED. Refunding it on the
+			// strength of the zero usage alone is the wrong direction to be wrong
+			// in: a newer CLI could quietly widen what the SDLC module stops
+			// charging for. The class is still surfaced so an operator sees the
+			// name.
 			name: "zero usage and a reason the allowlist does not carry",
 			evidence: TurnFailureEvidence{
 				TerminalReason: "quota_wedged",
@@ -149,9 +148,9 @@ func TestTurnFailureEvidence_PreFirstTurn(t *testing.T) {
 
 		// ===== Malformed accounting is not evidence =====
 		//
-		// Every case below sums to zero or looks zero-ish under Total(), which
-		// is what this used to test. Each would have earned a refund and a
-		// configuration park on numbers that cannot be true.
+		// Every case below sums to zero or looks zero-ish under Total(), so a
+		// test on the sum would earn each a refund and a configuration park on
+		// numbers that cannot be true.
 		{
 			name: "a negative dimension cancelling a positive one",
 			evidence: TurnFailureEvidence{
@@ -622,9 +621,9 @@ func TestPreFirstTurnFault(t *testing.T) {
 			wantOK: false,
 		},
 		{
-			// A reason the allowlist does not carry is CHARGED. It used to be
-			// refunded on the zero usage alone, which let a newer CLI quietly
-			// widen what bypasses the attempt budget.
+			// A reason the allowlist does not carry is CHARGED. Refunding it on
+			// the zero usage alone would let a newer CLI quietly widen what
+			// bypasses the attempt budget.
 			name: "zero usage under a reason the allowlist does not carry",
 			err: &PromptError{SessionID: "s-5", Cause: &StreamJSONError{
 				Command: "claude",
@@ -689,8 +688,8 @@ func TestPreFirstTurnFault(t *testing.T) {
 	}
 }
 
-// TestPreFirstTurn_OnlyEnvironmentalReasonsAreRefunded is go-quicbaas#235's
-// round-5 blocker: "no model turn ran" is not sufficient on its own.
+// TestPreFirstTurn_OnlyEnvironmentalReasonsAreRefunded: "no model turn ran" is
+// not sufficient on its own for a refund (go-quicbaas#235).
 //
 // Several reasons consume no input tokens and are DETERMINISTIC properties of
 // the work. Refunding one means the item parks, a human re-applies the trigger

@@ -434,6 +434,9 @@ func bindEnvVars() {
 	// Server configuration - nested protocol configs. server.host and the
 	// other address keys are bound by bindAddressKeys.
 	_ = viper.BindEnv("server.mode")
+	// The sealed listeners default to loopback; a container opts in to a
+	// published address by environment, with no key in its config file.
+	_ = viper.BindEnv("server.sealed_bind_host")
 	_ = viper.BindEnv("server.grpc.enabled")
 	_ = viper.BindEnv("server.grpc.port")
 	_ = viper.BindEnv("server.rest.enabled")
@@ -444,6 +447,10 @@ func bindEnvVars() {
 	_ = viper.BindEnv("server.mcp.port")
 	_ = viper.BindEnv("server.unix.enabled")
 	_ = viper.BindEnv("server.unix.socket")
+	// Listen host of a sealed node, so one in a container can be unsealed from
+	// outside it. AutomaticEnv alone reaches the decode only for a key the
+	// file sets.
+	_ = viper.BindEnv("server.sealed_bind_host")
 	// NOTE: server.shards and server.entity_shard_pins are NOT bound to viper
 	// because viper cannot parse comma-separated strings to []uint64 or key:value
 	// format to map[string]uint64. These are handled by parseSpecialEnvVars().
@@ -538,6 +545,9 @@ func bindEnvVars() {
 	_ = viper.BindEnv("messaging.dedup_enabled")
 	_ = viper.BindEnv("messaging.dedup_window")
 	_ = viper.BindEnv("messaging.watch_bridge.enabled")
+
+	// Plugin host configuration.
+	_ = viper.BindEnv("plugin_host.enabled")
 
 	// Orchestration configuration.
 	_ = viper.BindEnv("orchestration.enabled")
@@ -698,8 +708,8 @@ func runNode(cmd *cobra.Command, args []string) error {
 	cfg.Discovery.Enabled = true
 	if cmd.Flags().Changed("discovery") {
 		cfg.Discovery.Type = discoveryType
-	} else {
-		cfg.Discovery.Type = "multicast" // Default to multicast.
+	} else if cfg.Discovery.Type == "" {
+		cfg.Discovery.Type = "multicast" // Neither the flag nor the configuration names one.
 	}
 
 	// Handle static discovery join addresses.

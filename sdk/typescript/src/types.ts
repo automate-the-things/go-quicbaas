@@ -881,7 +881,7 @@ export type CommunicationTopology = 'hub_and_spoke' | 'hybrid' | 'peer_to_peer';
 export type WorkspaceIsolation = 'shared' | 'worktree';
 
 // WorkflowMode defines the operational mode for an orchestration workflow.
-export type WorkflowMode = 'canned' | 'constrained' | 'autonomous';
+export type WorkflowMode = 'constrained' | 'autonomous';
 
 // AgentRoleSpec defines a single agent role within a workflow.
 // Mirrors orchestration.AgentRoleSpec.
@@ -3388,7 +3388,8 @@ export interface CostSettings {
 }
 
 // =============================================================================
-// The Software Factory worker image refresh (docs/agent-fleet/worker-image.md)
+// The Software Factory worker image refresh (docs/agent-fleet/engineering.md,
+// section "The worker image refresh")
 // =============================================================================
 
 // WorkerImageAgents are the two agent CLI versions an image carries.

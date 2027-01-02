@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,10 +144,20 @@ func (c *recordingClock) delaysUpTo(limit time.Duration) []time.Duration {
 	return out
 }
 
-// manualClock is a clock the test moves by hand.
+// manualClock is a clock the test moves by hand; a timer fires when the
+// clock is moved to or past it.
 type manualClock struct {
-	mu  sync.Mutex
-	now time.Time
+	mu     sync.Mutex
+	now    time.Time
+	timers []manualTimer
+	// added is closed and replaced when a timer is set.
+	added chan struct{}
+}
+
+type manualTimer struct {
+	d  time.Duration
+	at time.Time
+	c  chan time.Time
 }
 
 func (c *manualClock) Now() time.Time {
@@ -155,12 +166,55 @@ func (c *manualClock) Now() time.Time {
 	return c.now
 }
 
-func (c *manualClock) After(time.Duration) <-chan time.Time { return make(chan time.Time) }
+func (c *manualClock) After(d time.Duration) <-chan time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	timer := manualTimer{d: d, at: c.now.Add(d), c: make(chan time.Time, 1)}
+	c.timers = append(c.timers, timer)
+	if c.added != nil {
+		close(c.added)
+		c.added = nil
+	}
+	return timer.c
+}
 
 func (c *manualClock) advance(d time.Duration) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.now = c.now.Add(d)
-	c.mu.Unlock()
+	var pending []manualTimer
+	for _, timer := range c.timers {
+		if timer.at.After(c.now) {
+			pending = append(pending, timer)
+			continue
+		}
+		timer.c <- c.now
+	}
+	c.timers = pending
+}
+
+// fire waits until a timer of exactly d is set and moves the clock by d.
+func (c *manualClock) fire(t *testing.T, d time.Duration) {
+	t.Helper()
+	timeout := time.After(30 * time.Second)
+	for {
+		c.mu.Lock()
+		set := slices.ContainsFunc(c.timers, func(timer manualTimer) bool { return timer.d == d })
+		if c.added == nil {
+			c.added = make(chan struct{})
+		}
+		added := c.added
+		c.mu.Unlock()
+		if set {
+			c.advance(d)
+			return
+		}
+		select {
+		case <-added:
+		case <-timeout:
+			t.Fatalf("no timer of %s was set", d)
+		}
+	}
 }
 
 // syncBuffer is a log sink that is safe to write from the supervisor while
@@ -723,6 +777,20 @@ func TestSupervisor_ReportBudgetExhausted(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	assert.Equal(t, 1, strings.Count(logs.String(), "level=ERROR"), logs.String())
 	assert.Equal(t, 1, strings.Count(logs.String(), "restart budget exhausted"))
+}
+
+func TestSupervisor_LogExitLogsOnlyAnError(t *testing.T) {
+	logs := &syncBuffer{}
+	s := newSupervisor(t, Config{
+		Units:  []Definition{helperUnit("a", "ready")},
+		Logger: slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+	})
+	s.logExit(nil)
+	assert.Empty(t, logs.String())
+	s.logExit(errors.New("signal: killed"))
+	assert.Equal(t, 1, strings.Count(logs.String(), "\n"), logs.String())
+	assert.Contains(t, logs.String(), "level=DEBUG")
+	assert.Contains(t, logs.String(), "signal: killed")
 }
 
 func TestCrashLoop_ExhaustedBudgetClosesTheNotifySocket(t *testing.T) {

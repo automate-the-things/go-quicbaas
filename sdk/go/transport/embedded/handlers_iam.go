@@ -24,6 +24,7 @@ import (
 
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/internal/tenantsettings"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
@@ -151,12 +152,24 @@ func handleIAMTenantCreate(ctx context.Context, svc service.QuicBaaS, req interf
 		return nil, NewInvalidRequestTypeError("quicbaas.IAM.Tenant", "Create",
 			"*iam.CreateTenantRequest", typeNameOf(req))
 	}
+	if err := iam.CheckTenantFieldsStored(r.Description != "", len(r.Metadata) > 0, false); err != nil {
+		return nil, err
+	}
+	id, err := newTenantID(ctx, r.ID)
+	if err != nil {
+		return nil, err
+	}
+	values, err := tenantsettings.Parse(r.DisplayName, r.Settings)
+	if err != nil {
+		return nil, err
+	}
 	// EngineQuotas is the limits-only create-time view; Quotas() widens it to
 	// the engine struct with every usage counter left at zero, which is what
 	// the tenant manager expects.
 	t, err := mgr.CreateTenant(ctx, iam.CreateTenantOptions{
-		ID:                 r.ID,
+		ID:                 id,
 		Name:               r.Name,
+		Settings:           newTenantSettings(values),
 		IsolationType:      r.IsolationType,
 		EngineQuotas:       r.EngineQuotas.Quotas(),
 		EngineEntitlements: r.EngineEntitlements,
@@ -176,6 +189,9 @@ func handleIAMTenantGet(ctx context.Context, svc service.QuicBaaS, req interface
 	if !ok {
 		return nil, NewInvalidRequestTypeError("quicbaas.IAM.Tenant", "Get",
 			"struct with TenantID field", typeNameOf(req))
+	}
+	if _, _, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, id); err != nil {
+		return nil, err
 	}
 	t, err := mgr.GetTenant(ctx, id)
 	if err != nil {
@@ -214,24 +230,89 @@ func handleIAMTenantUpdate(ctx context.Context, svc service.QuicBaaS, req interf
 	if err := iam.CheckTenantFieldsStored(sdkReq.Description != "", len(sdkReq.Metadata) > 0, sdkReq.Status != nil); err != nil {
 		return nil, err
 	}
-	// DisplayName lives in Settings, which UpdateTenant replaces whole:
-	// start from the stored settings so no other setting is lost, and
-	// leave the tenant's Name alone.
-	current, err := mgr.GetTenant(ctx, tenantID)
+	if _, _, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, tenantID); err != nil {
+		return nil, err
+	}
+	values, err := tenantsettings.Parse(sdkReq.DisplayName, sdkReq.Settings)
 	if err != nil {
 		return nil, err
 	}
-	opts := iam.UpdateTenantOptions{}
-	if sdkReq.DisplayName != "" {
-		settings := current.Settings
-		settings.DisplayName = sdkReq.DisplayName
-		opts.Settings = &settings
-	}
-	t, err := mgr.UpdateTenant(ctx, tenantID, opts)
+	// A setting the request does not name keeps its stored value, and so does
+	// the tenant's Name.
+	t, err := mgr.UpdateTenant(ctx, tenantID, iam.UpdateTenantOptions{
+		SettingsUpdate: tenantSettingsUpdate(values),
+	})
 	if err != nil {
 		return nil, err
 	}
 	return tenantToSDK(t), nil
+}
+
+// embeddedTenantOp names the tenant verbs in a refusal of their target.
+const embeddedTenantOp = "embedded.iam.tenant"
+
+// newTenantID returns the ID of the tenant a create stores. A tenant caller
+// names only its own tenant. A system caller names any tenant, or none: the
+// tenant manager then generates the ID.
+func newTenantID(ctx context.Context, requested string) (string, error) {
+	_, target, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, requested)
+	if err != nil {
+		return "", err
+	}
+	if tenantctx.IsSystem(target) {
+		return requested, nil
+	}
+	return target, nil
+}
+
+// newTenantSettings returns the settings of a new tenant, or nil when the
+// request sets none.
+func newTenantSettings(values tenantsettings.Values) *iam.TenantSettings {
+	if values.IsZero() {
+		return nil
+	}
+	settings := &iam.TenantSettings{NamedNetworks: tenantNetworks(values)}
+	if values.MaxUsers != nil {
+		settings.MaxUsers = int(*values.MaxUsers)
+	}
+	if values.MFARequired != nil {
+		settings.MFAPolicy = &iam.MFAPolicy{Required: *values.MFARequired}
+	}
+	if values.DisplayName != nil {
+		settings.DisplayName = *values.DisplayName
+	}
+	return settings
+}
+
+// tenantSettingsUpdate returns the update of the settings a request names, or
+// nil when it names none.
+func tenantSettingsUpdate(values tenantsettings.Values) *iam.TenantSettingsUpdate {
+	if values.IsZero() {
+		return nil
+	}
+	update := &iam.TenantSettingsUpdate{
+		MFARequired:   values.MFARequired,
+		DisplayName:   values.DisplayName,
+		NamedNetworks: tenantNetworks(values),
+	}
+	if values.MaxUsers != nil {
+		maxUsers := int(*values.MaxUsers)
+		update.MaxUsers = &maxUsers
+	}
+	return update
+}
+
+// tenantNetworks returns the named networks of a request in the form a tenant
+// stores, one CIDR block for each name as on gRPC, or nil when it has none.
+func tenantNetworks(values tenantsettings.Values) map[string][]string {
+	if values.NamedNetworks == nil {
+		return nil
+	}
+	networks := make(map[string][]string, len(values.NamedNetworks))
+	for name, cidr := range values.NamedNetworks {
+		networks[name] = []string{cidr}
+	}
+	return networks
 }
 
 func handleIAMTenantDelete(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
@@ -244,11 +325,35 @@ func handleIAMTenantDelete(ctx context.Context, svc service.QuicBaaS, req interf
 		return nil, NewInvalidRequestTypeError("quicbaas.IAM.Tenant", "Delete",
 			"struct with TenantID field", typeNameOf(req))
 	}
+	if _, _, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, id); err != nil {
+		return nil, err
+	}
 	if err := mgr.DeleteTenant(ctx, id); err != nil {
 		return nil, err
 	}
 	// SDK transport returns the unexported deleteTenantResponse{} sentinel.
 	return nil, nil
+}
+
+// visibleTenants returns the tenants the caller may list: a system caller lists
+// every tenant, a tenant caller its own. The caller's tenant is resolved before
+// the page is cut, so a page never counts a tenant the caller cannot see.
+func visibleTenants(ctx context.Context, mgr iam.TenantManager, pageSize int) ([]*iam.Tenant, error) {
+	_, target, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, "")
+	if err != nil {
+		return nil, err
+	}
+	if tenantctx.IsSystem(target) {
+		return mgr.ListTenants(ctx, iam.ListOptions{Limit: pageSize})
+	}
+	own, err := mgr.GetTenant(ctx, target)
+	if iam.IsTenantNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return []*iam.Tenant{own}, nil
 }
 
 func handleIAMTenantList(ctx context.Context, svc service.QuicBaaS, req interface{}) (interface{}, error) {
@@ -260,7 +365,7 @@ func handleIAMTenantList(ctx context.Context, svc service.QuicBaaS, req interfac
 	if r, ok := req.(*iamsdk.ListTenantsRequest); ok {
 		pageSize = r.PageSize
 	}
-	tenants, err := mgr.ListTenants(ctx, iam.ListOptions{Limit: pageSize})
+	tenants, err := visibleTenants(ctx, mgr, pageSize)
 	if err != nil {
 		return nil, err
 	}
@@ -319,10 +424,18 @@ func tenantToSDK(t *iam.Tenant) *iamsdk.Tenant {
 	if t == nil {
 		return nil
 	}
+	// As on gRPC, a network is reported with its first CIDR block.
+	networks := make(map[string]string, len(t.Settings.NamedNetworks))
+	for name, cidrs := range t.Settings.NamedNetworks {
+		if len(cidrs) > 0 {
+			networks[name] = cidrs[0]
+		}
+	}
 	return &iamsdk.Tenant{
 		ID:          t.ID,
 		Name:        t.Name,
 		DisplayName: t.Settings.DisplayName,
+		Settings:    tenantsettings.Format(t.Settings.MaxUsers, t.Settings.RequiresMFA(), networks),
 		CreatedAt:   t.Created,
 		UpdatedAt:   t.Updated,
 	}
