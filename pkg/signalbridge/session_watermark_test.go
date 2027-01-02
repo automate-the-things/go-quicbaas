@@ -182,6 +182,29 @@ func TestBot_NewSessionDeliversFromFirstEvent(t *testing.T) {
 	w.requireOnce(t, "b", 3)
 }
 
+// TestBot_FirstSessionAfterAnotherRepeatsNothing goes back to a session after
+// another one was attached: only its new event is delivered.
+func TestBot_FirstSessionAfterAnotherRepeatsNothing(t *testing.T) {
+	w := startWatermarkBot(t)
+	w.orch.addEvents(t, "sess-A", "a", 5)
+	w.orch.addEvents(t, "sess-B", "b", 3)
+
+	w.command(t, "attach sess-A", "sess-A")
+	w.waitWatermark(t, 5)
+	w.command(t, "detach", "")
+	w.command(t, "attach sess-B", "sess-B")
+	w.waitWatermark(t, 3)
+	w.command(t, "detach", "")
+
+	w.orch.addEvents(t, "sess-A", "a", 1)
+	w.command(t, "attach sess-A", "sess-A")
+	w.waitWatermark(t, 6)
+
+	w.stop()
+	w.requireOnce(t, "a", 6)
+	w.requireOnce(t, "b", 3)
+}
+
 // TestBot_ReattachedSessionRepeatsNothing attaches the same session again: it
 // goes on after the last delivered event.
 func TestBot_ReattachedSessionRepeatsNothing(t *testing.T) {
@@ -284,6 +307,56 @@ func TestSessionManager_WatermarkBelongsToSession(t *testing.T) {
 			t.Fatalf("advance: %v", err)
 		}
 		want(t, m, 1)
+		detach(t, m)
+		attach(t, m, "sess-A")
+		want(t, m, 6)
+	})
+
+	t.Run("late advance reports a failed save", func(t *testing.T) {
+		m := newManager(t)
+		attach(t, m, "sess-A")
+		advance(t, m, 5)
+		detach(t, m)
+		attach(t, m, "sess-B")
+		store := newFlakyStore()
+		store.failSave = true
+		m.store = store
+		if err := m.advanceSessionWatermark("c", "sess-A", 6); err == nil {
+			t.Fatal("late advance: want the save error")
+		}
+		// A sequence at or below the kept one has nothing to save.
+		if err := m.advanceSessionWatermark("c", "sess-A", 5); err != nil {
+			t.Fatalf("old sequence: %v", err)
+		}
+	})
+
+	t.Run("a restart keeps the sequence of each session", func(t *testing.T) {
+		m := newManager(t)
+		attach(t, m, "sess-A")
+		advance(t, m, 5)
+		detach(t, m)
+		attach(t, m, "sess-B")
+		advance(t, m, 3)
+		detach(t, m)
+
+		list, err := m.store.ListConversations()
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		raw, err := json.Marshal(list[0])
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		rec := &ConversationState{}
+		if err := json.Unmarshal(raw, rec); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		m = newManager(t, rec)
+		attach(t, m, "sess-A")
+		want(t, m, 5)
+		detach(t, m)
+		attach(t, m, "sess-B")
+		want(t, m, 3)
 	})
 
 	// Records written before the session id was stored with the sequence.

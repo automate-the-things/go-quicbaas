@@ -648,36 +648,22 @@ func (t *Transport) RequestStream(ctx context.Context, service, method string, r
 		return s, nil
 	}
 
-	// Build full method path
-	fullMethod := "/" + service + "/" + method
-
-	// Create stream descriptor
-	desc := &grpc.StreamDesc{
-		StreamName:    method,
-		ServerStreams: true,
-		ClientStreams: true,
-	}
-
-	// Create stream
-	clientStream, err := conn.NewStream(ctx, desc, fullMethod)
-	if err != nil {
-		t.returnConn(conn)
-		return nil, convertGRPCError(err, "grpc.RequestStream")
-	}
-
-	// Send initial request if provided
-	if req != nil {
-		if err := clientStream.SendMsg(req); err != nil {
+	// The KV watch is a server stream of WatchResponse protos, served as
+	// QuicBaaS.Watch and converted to the SDK response on Recv.
+	if isKVStreamService(service) {
+		s, streamErr := openKVWatch(ctx, t, conn, method, req)
+		if streamErr != nil {
 			t.returnConn(conn)
-			return nil, convertGRPCError(err, "grpc.RequestStream")
+			return nil, streamErr
 		}
+		return s, nil
 	}
 
-	return &stream{
-		stream:    clientStream,
-		transport: t,
-		conn:      conn,
-	}, nil
+	// Every service with a stream is named above. Any other name is refused
+	// here: the server registers no service under an SDK name.
+	t.returnConn(conn)
+	return nil, errors.NewUnimplemented("grpc.RequestStream",
+		service+"/"+method+" is not a stream of the gRPC transport")
 }
 
 // Conn returns the underlying connection.

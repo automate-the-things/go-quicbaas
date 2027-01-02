@@ -2426,7 +2426,7 @@ jobs:
       - name: Code review workflow tests (v5.19.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5190-tests.py
-      - name: Claude review workflow tests (code-review-claude v1.3.2)
+      - name: Claude review workflow tests (code-review-claude v1.3.15)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
       - name: Code review workflow tests (v5.20.3)
@@ -2447,6 +2447,26 @@ jobs:
       - name: Code review workflow tests (v5.22.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
+      # A scoped round keeps its base; a slow network (code-review v5.24.0).
+      - name: Code review workflow tests (v5.24.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5240-tests.py .github/workflows/code-review.yml
+      # A head that only waits for its review does not end a hosted job red (code-review v5.25.0).
+      - name: Code review workflow tests (v5.25.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5250-tests.py .github/workflows/code-review.yml
+      # The codex job on opened and reopened, the hosted gate's reads, the not-code filter (code-review v5.26.0).
+      - name: Code review workflow tests (v5.26.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5260-tests.py .github/workflows/code-review.yml
+      # A rejected patch with an unreadable diff, the Claude route's end, a long pull request text (code-review v5.26.2).
+      - name: Code review workflow tests (v5.26.2)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5262-tests.py .github/workflows/code-review.yml
+      # Binary entries, a moved head, the finish job's re-runs, no token on a command line (code-review-claude v1.3.4 and later).
+      - name: Claude review workflow tests (code-review-claude v1.3.4)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-claude-v134-tests.py .github/workflows/code-review-claude.yml
       # The hold step, the guard, CI Gate's held step and automerge's restart, run under bash (ci-template v1.70).
       - name: Held run tests
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
@@ -6186,9 +6206,16 @@ jobs:
   # nightly.yml (v1.9, devops.md §8a: the alpha regime).
   ci-gate:
     name: CI Gate
-    # It takes the preflight `runner` output (hosted in a merge_group run,
-    # v1.94.0). It needs no Docker.
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.48
+    # In a merge_group run this job alone takes the self-hosted unit that
+    # CI_LIGHT_RUNNER names, under every CI_RUNNER_POOL: a finished group must
+    # not wait for one short job behind the hosted jobs of the groups after it.
+    # Only a run's first attempt takes it: a run that finds no unit is
+    # cancelled and re-run, and its re-run is hosted. The unit also serves
+    # pull requests, so this job must stay as it is: it reads the needs
+    # results, has no checkout, no action, no cache and no secret, and its
+    # token has no rights.
+    runs-on: ${{ github.server_url == 'https://github.com' && github.event_name == 'merge_group' && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.48
+    permissions: {}   # the job uses no token: it reads the needs results only
     # v1.29.3: on a schedule run the schedule guard decides; every other
     # event runs the gate.
     # v1.53 (template at 88c10e76): with main-{event} a newer push cancels

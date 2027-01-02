@@ -8,13 +8,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/serviceplanetest"
 )
 
 func TestWorkloadCredentials_ReadsTheStoredSVIDAndLeaf(t *testing.T) {
 	e := newEnv(t)
 	m := serviceplanetest.Manifest("acme", "web")
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 
 	_, _, err := WorkloadCredentials(ctx, e.secrets, m)
 	require.Error(t, err, "nothing is granted yet")
