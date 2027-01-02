@@ -91,7 +91,9 @@ Flags:
 - `--workflow <name>` - Use a workflow registered on the server, by name (e.g.,
   software-dev)
 - `--workflow-file <path>` - Register this workflow YAML file on the server and
-  use it. A name already registered with a different definition is refused.
+  use it. With `--workflow` as well, the file is registered and the job uses the
+  workflow that `--workflow` names. A name already registered with a different
+  definition is refused.
 - `--max-iterations <int>` - Maximum re-delegation iterations (default: 10)
 - `--poll-interval <duration>` - Interval between status reads (default: 5s)
 - `--runner <name>` - Job runner driving the job's states (default:
@@ -638,7 +640,7 @@ backend.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--backend` | required | Backend name. A session-based backend (`claude`, `codex`, `opencode`) is refused: use `spawn` and `prompt` |
+| `--backend` | required | Backend name. A session-based backend (`claude`, `opencode`) is refused: use `spawn` and `prompt`. `codex` needs no session |
 | `--prompt` | required | The prompt |
 | `--model` | the backend's default | Model name |
 | `--system-prompt` | empty | System message put before the prompt |

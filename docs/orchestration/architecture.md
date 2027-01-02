@@ -64,8 +64,10 @@ embedded transport; the per-transport routes are in [api.md](api.md).
 The ACP and agent service packages are always compiled in. RAG indexing and
 MCP tool registration need the `rag`, `vector`, `qrdb_vector` and `mcp` tags.
 `make build` sets them by default (`WITH_RAG=1`, `WITH_VECTOR=1`,
-`WITH_MCP=1`). With `WITH_RAG=0` or `WITH_VECTOR=0` the RAG tools are
-excluded; with `WITH_MCP=0` the MCP tool layer is excluded.
+`WITH_MCP=1`). With `WITH_RAG=0` the RAG tools are
+excluded. A build without vector support is `WITH_VECTOR=0 WITH_RAG=0`: the
+Makefile refuses `WITH_VECTOR=0` while `WITH_RAG` is 1. `WITH_MCP` is a switch
+of its own; with `WITH_MCP=0` the MCP tool layer is excluded.
 
 ## Package layout
 
@@ -296,7 +298,8 @@ All three routes need the `orchestrator:hook` permission.
 The task belongs to the caller's tenant. An `X-Tenant-ID` header may name
 another tenant only when the caller may act for it; otherwise the answer is
 403. A failed publish is logged and does not fail the hook. Without a task
-store or messaging the routes answer 501.
+store all three routes answer 501. Without messaging only `task-created` and
+`task-completed` do; `teammate-idle` needs the task store alone.
 
 ### The channel command
 

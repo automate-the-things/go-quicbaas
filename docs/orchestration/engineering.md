@@ -2496,6 +2496,8 @@ type Project struct {
 ```
 
 `Project.Autonomous` is the only thing that turns autonomous development on.
+`SDLCService.Bind` sets it by default when it binds a project to a forge; with
+`BindOptions.LeavePaused` it keeps the setting as it is.
 It gates two loops:
 
 - the **task-source poller** (`task_source.go`), which asks every registered
@@ -2804,7 +2806,7 @@ host that runs it may be a fleet node on another machine
 spec, err := NewWorkspaceSpec(project, WorkspaceBranchPlan{
     Name: "issue/601-dispatcher-autonomy", Base: "main", Create: true,
 })
-files, err := NewWorkspaceSpecFiles(spec, forgeToken) // decided on the daemon
+files, err := NewWorkspaceSpecFiles(spec, len(forgeToken) > 0) // decided on the daemon
 spawnReq.Workspace = &SessionWorkspace{TenantID: t, ProjectID: p, Key: "task-a1"}
 ApplyWorkspaceSpec(spawnReq, files, signingAgentSocket)
 // The executing host: WorkspaceManager.ProvisionSession(spawnReq.Workspace)

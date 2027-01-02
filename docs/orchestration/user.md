@@ -187,8 +187,8 @@ quicbaas orchestrator inference --backend ollama --model llama3 \
   --prompt "Explain QUIC in three sentences" --stream
 ```
 
-The server picks an online node that serves the backend. `claude`, `codex` and
-`opencode` need a session and are refused here. See
+The server picks an online node that serves the backend. `claude` and
+`opencode` need a session and are refused here; `codex` needs none. See
 [cli.md](cli.md#quicbaas-orchestrator-inference).
 
 ### Embedding Providers
