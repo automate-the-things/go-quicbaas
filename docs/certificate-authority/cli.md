@@ -142,10 +142,9 @@ quicbaas acme finalize-order --order-url <order-url> --csr ./api.csr --cert-outp
 
 ## quicbaas trust
 
-The verbs work over REST, gRPC, QUIC, the Unix socket and embedded. Over MCP,
-call the server's trust tools directly ([api.md](api.md#trust)); this CLI's
-`cross-signed-roots` and `auto-import-aia` fail there. To fetch the first CA
-bundle of a server you do not trust yet, use `quicbaas bootstrap`.
+The verbs work over REST, gRPC, QUIC, MCP, the Unix socket and embedded
+([api.md](api.md#trust)). To fetch the first CA bundle of a server you do not
+trust yet, use `quicbaas bootstrap`.
 
 `trust` accepts `--output <json|yaml|table>` (default `table`).
 
