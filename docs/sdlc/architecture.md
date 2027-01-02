@@ -274,7 +274,7 @@ runtime, so it runs first; `startSDLC` attaches what the runner drives with.
    | `initializing`, `executing`, `validating`, `re-delegating` | `initializing` | nothing reached the forge and the worker's edits went with its container; `Prepare` continues the branch an earlier attempt pushed, and the round and its findings come back from the persisted iteration and job memory |
    | `reviewing` | `reviewing`, or `initializing` when the `Delivery` records no head | a recorded head is the push that already happened, so the resumed run does the daemon's own half — refresh the pull request, ask the gate — rather than re-cloning and re-executing. No head means the push never happened |
    | `completing` | `completing` | `Complete` is bound to the approved head and idempotent |
-   | `production` | `production` | the request is on the `Delivery`, so the resumed run waits for the same answer and does not ask again |
+   | `production` | `production` | when the request is recorded on the `Delivery`, the resumed run waits for the same answer and does not ask again. The comment is posted on the forge before its ID is stored, so a restart between the two posts a second request, and only an answer to the second counts |
    | `cleanup` | `cleanup` | the merge and the strategy's post-merge steps are done by the time the state is persisted; what remains needs no session |
    | `escalating` | `escalating` | the escalation FINISHES rather than re-runs |
 
