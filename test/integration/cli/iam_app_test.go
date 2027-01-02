@@ -23,6 +23,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 )
 
 // =============================================================================
@@ -83,6 +85,82 @@ func deleteApp(t *testing.T, runner *TestRunner, tenantID, clientID string) {
 	_, _, _ = runner.Run(cmd)
 }
 
+// rotateSecretAndCheck runs iam app rotate-secret on clientID in tenantID as
+// the runner's current identity and requires the rotation to succeed, to name
+// the same app and to return a new secret that differs from originalSecret.
+func rotateSecretAndCheck(t *testing.T, runner *TestRunner, tenantID, clientID, originalSecret string) {
+	t.Helper()
+	// JSON output captures the new secret.
+	stdout, stderr, err := runner.Run(CommandDef{
+		Name:           "iam app rotate-secret json",
+		Args:           []string{"iam", "app", "rotate-secret", clientID, "--tenant", tenantID, "--output", "json"},
+		ExpectSuccess:  true,
+		Timeout:        10 * time.Second,
+		SkipTransports: iamTransportsToSkip,
+	})
+	require.NoError(t, err, "[%s] rotate secret should succeed: stdout=%s stderr=%s",
+		runner.transport, stdout, stderr)
+
+	var rotated map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(stdout), &rotated),
+		"rotate output should be valid JSON: %s", stdout)
+	assert.Equal(t, clientID, extractClientID(t, rotated), "rotate output should name the rotated app")
+	assert.NotEqual(t, originalSecret, extractClientSecret(t, rotated),
+		"rotated secret should differ from original")
+}
+
+// rotateSecretAsTenantAdmin rotates the secret of an app in tenantID as the
+// runner's tenant admin: rotating an application's secret takes
+// tenants:update, which the tenant admin holds in its own tenant.
+func rotateSecretAsTenantAdmin(t *testing.T, runner *TestRunner, tenantID, clientID, originalSecret string) {
+	t.Helper()
+	rotateSecretAndCheck(t, runner, tenantID, clientID, originalSecret)
+}
+
+// expectSystemAdminRotateSecretRefused runs iam app rotate-secret on clientID
+// as the system admin and requires a refusal: tenants are isolated, so the
+// system admin does not act in another tenant. REST, gRPC, QUIC and Unix name
+// tenantID and refuse with FORBIDDEN or PermissionDenied. The MCP tool
+// quicbaas_iam_app_rotate_secret takes no tenant, so the server looks the app
+// up in the caller's own tenant, does not find it there and answers NOT_FOUND.
+func expectSystemAdminRotateSecretRefused(t *testing.T, runner *TestRunner, tenantID, clientID string) {
+	t.Helper()
+	runner.AsSystemAdmin(func() {
+		cmd := IAMAppRotateSecretCommand(tenantID, clientID)
+		cmd.ExpectSuccess = false
+		cmd.ExpectOutput = nil
+		stdout, stderr, err := runner.Run(cmd)
+		require.Error(t, err, "[%s] the system admin must be refused rotate-secret on another tenant's app: stdout=%s stderr=%s",
+			runner.transport, stdout, stderr)
+		if runner.transport == TransportMCP {
+			assert.True(t, outputContainsAny(stdout+stderr, "NOT_FOUND", "not_found"),
+				"[%s] rotate-secret should answer NOT_FOUND for an app outside the caller's tenant: stdout=%s stderr=%s",
+				runner.transport, stdout, stderr)
+			return
+		}
+		assert.True(t, outputContainsAny(stdout+stderr, "FORBIDDEN", "PermissionDenied"),
+			"[%s] rotate-secret should be refused with FORBIDDEN or PermissionDenied: stdout=%s stderr=%s",
+			runner.transport, stdout, stderr)
+	})
+}
+
+// rotateSecretAsSystemAdmin registers an app as the system admin, rotates its
+// secret and requires a new secret that differs from the original. Tenants are
+// isolated, so the system admin rotates in its own tenant only: the app lives
+// in the system tenant and is deleted before the function returns.
+func rotateSecretAsSystemAdmin(t *testing.T, runner *TestRunner, prefix string) {
+	t.Helper()
+	runner.AsSystemAdmin(func() {
+		tenantID := tenantctx.SystemTenantID
+		result := registerAppJSON(t, runner, tenantID, UniqueKey(prefix))
+		clientID := extractClientID(t, result)
+		defer deleteApp(t, runner, tenantID, clientID)
+		originalSecret := extractClientSecret(t, result)
+
+		rotateSecretAndCheck(t, runner, tenantID, clientID, originalSecret)
+	})
+}
+
 // outputContainsAny returns true if the output contains any of the given substrings.
 func outputContainsAny(output string, substrings ...string) bool {
 	for _, sub := range substrings {
@@ -111,10 +189,6 @@ func TestIAMAppLifecycle(t *testing.T) {
 		appName := UniqueKey("lifecycle-app")
 
 		// Register app
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, IAMAppRegisterCommand(tenantID, appName)) {
-			return
-		}
 		result := registerAppJSON(t, runner, tenantID, appName)
 		clientID := extractClientID(t, result)
 		clientSecret := extractClientSecret(t, result)
@@ -139,11 +213,10 @@ func TestIAMAppLifecycle(t *testing.T) {
 		require.NoError(t, err, "list apps should succeed")
 		assert.Contains(t, stdout, clientID, "list output should contain the registered app")
 
-		// Rotate secret
-		rotateCmd := IAMAppRotateSecretCommand(tenantID, clientID)
-		stdout, _, err = runner.Run(rotateCmd)
-		require.NoError(t, err, "rotate secret should succeed")
-		assert.Contains(t, stdout, clientID, "rotate output should contain client ID")
+		// Rotate secret: the tenant admin holds tenants:update in its own
+		// tenant; the system admin rotates in the system tenant
+		rotateSecretAsTenantAdmin(t, runner, tenantID, clientID, clientSecret)
+		rotateSecretAsSystemAdmin(t, runner, "lifecycle-rotate-app")
 
 		// Delete app
 		deleteCmd := IAMAppDeleteCommand(tenantID, clientID)
@@ -169,10 +242,6 @@ func TestIAMAppRegister(t *testing.T) {
 
 		appName := UniqueKey("register-app")
 		cmd := IAMAppRegisterCommand(tenantID, appName)
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, cmd) {
-			return
-		}
 		stdout, _, err := runner.Run(cmd)
 		require.NoError(t, err, "register app should succeed")
 		assert.Contains(t, stdout, appName, "register output should contain the app name")
@@ -199,10 +268,6 @@ func TestIAMAppRegisterWithRedirectURI(t *testing.T) {
 		appName := UniqueKey("redirect-app")
 		redirectURI := "https://example.com/callback"
 		cmd := IAMAppRegisterWithRedirectCommand(tenantID, appName, redirectURI)
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, cmd) {
-			return
-		}
 		stdout, _, err := runner.Run(cmd)
 		require.NoError(t, err, "register with redirect URI should succeed")
 		assert.Contains(t, stdout, appName, "output should contain app name")
@@ -220,10 +285,6 @@ func TestIAMAppRegisterJSON(t *testing.T) {
 		tenantID := createTestTenant(t, runner, "app-register-json")
 
 		appName := UniqueKey("json-app")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, IAMAppRegisterCommand(tenantID, appName)) {
-			return
-		}
 		result := registerAppJSON(t, runner, tenantID, appName)
 
 		clientID := extractClientID(t, result)
@@ -255,10 +316,6 @@ func TestIAMAppGet(t *testing.T) {
 		tenantID := createTestTenant(t, runner, "app-get")
 
 		appName := UniqueKey("get-app")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, IAMAppRegisterCommand(tenantID, appName)) {
-			return
-		}
 		result := registerAppJSON(t, runner, tenantID, appName)
 		clientID := extractClientID(t, result)
 		defer deleteApp(t, runner, tenantID, clientID)
@@ -282,10 +339,6 @@ func TestIAMAppGetJSON(t *testing.T) {
 		tenantID := createTestTenant(t, runner, "app-get-json")
 
 		appName := UniqueKey("getjson-app")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, IAMAppRegisterCommand(tenantID, appName)) {
-			return
-		}
 		registerResult := registerAppJSON(t, runner, tenantID, appName)
 		clientID := extractClientID(t, registerResult)
 		defer deleteApp(t, runner, tenantID, clientID)
@@ -328,10 +381,6 @@ func TestIAMAppUpdate(t *testing.T) {
 		tenantID := createTestTenant(t, runner, "app-update")
 
 		appName := UniqueKey("update-app")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, IAMAppRegisterCommand(tenantID, appName)) {
-			return
-		}
 		result := registerAppJSON(t, runner, tenantID, appName)
 		clientID := extractClientID(t, result)
 		defer deleteApp(t, runner, tenantID, clientID)
@@ -374,10 +423,6 @@ func TestIAMAppUpdateRedirectURI(t *testing.T) {
 		tenantID := createTestTenant(t, runner, "app-update-uri")
 
 		appName := UniqueKey("uri-app")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, IAMAppRegisterCommand(tenantID, appName)) {
-			return
-		}
 		result := registerAppJSON(t, runner, tenantID, appName)
 		clientID := extractClientID(t, result)
 		defer deleteApp(t, runner, tenantID, clientID)
@@ -440,10 +485,6 @@ func TestIAMAppDelete(t *testing.T) {
 		tenantID := createTestTenant(t, runner, "app-delete")
 
 		appName := UniqueKey("delete-app")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, IAMAppRegisterCommand(tenantID, appName)) {
-			return
-		}
 		result := registerAppJSON(t, runner, tenantID, appName)
 		clientID := extractClientID(t, result)
 
@@ -481,10 +522,6 @@ func TestIAMAppList(t *testing.T) {
 
 		// Register two apps
 		app1Name := UniqueKey("list-app-1")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, IAMAppRegisterCommand(tenantID, app1Name)) {
-			return
-		}
 		result1 := registerAppJSON(t, runner, tenantID, app1Name)
 		clientID1 := extractClientID(t, result1)
 		defer deleteApp(t, runner, tenantID, clientID1)
@@ -514,10 +551,6 @@ func TestIAMAppListJSON(t *testing.T) {
 
 		// Register two apps
 		app1Name := UniqueKey("listjson-app-1")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, IAMAppRegisterCommand(tenantID, app1Name)) {
-			return
-		}
 		result1 := registerAppJSON(t, runner, tenantID, app1Name)
 		clientID1 := extractClientID(t, result1)
 		defer deleteApp(t, runner, tenantID, clientID1)
@@ -553,8 +586,13 @@ func TestIAMAppListJSON(t *testing.T) {
 // Rotate Secret Tests
 // =============================================================================
 
-// TestIAMAppRotateSecret tests rotating an app's client secret and verifies
-// that a new secret is returned that differs from the original.
+// TestIAMAppRotateSecret tests rotating an app's client secret on every
+// transport iamTransportsToSkip leaves, MCP included: the tenant admin holds
+// tenants:update in its own tenant and gets a new secret that differs from the
+// original; the system admin is refused rotation of that app (REST, gRPC,
+// QUIC and Unix name the tenant and answer FORBIDDEN, MCP's tool takes no
+// tenant and answers NOT_FOUND); and the system admin rotates the secret of an
+// app in the system tenant.
 func TestIAMAppRotateSecret(t *testing.T) {
 	RunForTransports(t, "IAMAppRotateSecret", iamTransportsToSkip, func(t *testing.T, runner *TestRunner) {
 		if !runner.RequireIAMAvailable() {
@@ -562,36 +600,13 @@ func TestIAMAppRotateSecret(t *testing.T) {
 		}
 
 		tenantID := createTestTenant(t, runner, "app-rotate")
-
-		appName := UniqueKey("rotate-app")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, IAMAppRegisterCommand(tenantID, appName)) {
-			return
-		}
-		result := registerAppJSON(t, runner, tenantID, appName)
+		result := registerAppJSON(t, runner, tenantID, UniqueKey("rotate-app"))
 		clientID := extractClientID(t, result)
-		originalSecret := extractClientSecret(t, result)
 		defer deleteApp(t, runner, tenantID, clientID)
+		rotateSecretAsTenantAdmin(t, runner, tenantID, clientID, extractClientSecret(t, result))
+		expectSystemAdminRotateSecretRefused(t, runner, tenantID, clientID)
 
-		// Rotate the secret with JSON output to capture the new secret
-		rotateCmd := CommandDef{
-			Name:           "iam app rotate-secret json",
-			Args:           []string{"iam", "app", "rotate-secret", clientID, "--tenant", tenantID, "--output", "json"},
-			ExpectSuccess:  true,
-			Timeout:        10 * time.Second,
-			SkipTransports: iamTransportsToSkip,
-		}
-		stdout, _, err := runner.Run(rotateCmd)
-		require.NoError(t, err, "rotate secret should succeed")
-
-		var rotateResult map[string]interface{}
-		require.NoError(t, json.Unmarshal([]byte(stdout), &rotateResult),
-			"rotate output should be valid JSON: %s", stdout)
-
-		newSecret, ok := rotateResult["client_secret"].(string)
-		require.True(t, ok, "rotate response should contain client_secret: %v", rotateResult)
-		require.NotEmpty(t, newSecret, "new client secret should not be empty")
-		assert.NotEqual(t, originalSecret, newSecret, "rotated secret should differ from original")
+		rotateSecretAsSystemAdmin(t, runner, "rotate-system-app")
 	})
 }
 
@@ -616,10 +631,6 @@ func TestIAMAppGetNonExistent(t *testing.T) {
 			ExpectSuccess:  false,
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
-		}
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, getCmd, TransportGRPC, TransportUnix) {
-			return
 		}
 		stdout, stderr, err := runner.Run(getCmd)
 		require.Error(t, err, "get non-existent app should fail")
@@ -648,10 +659,6 @@ func TestIAMAppDeleteNonExistent(t *testing.T) {
 			ExpectSuccess:  false,
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
-		}
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, deleteCmd, TransportGRPC, TransportUnix) {
-			return
 		}
 		stdout, stderr, err := runner.Run(deleteCmd)
 		require.Error(t, err, "delete non-existent app should fail")

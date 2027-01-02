@@ -2111,10 +2111,11 @@ func TestCLIPolicyApply(t *testing.T) {
 
 	t.Run("apply-policy", func(t *testing.T) {
 		// Create a policy YAML file
+		policyName := fmt.Sprintf("test-policy-%d", time.Now().UnixNano())
 		policyYAML := fmt.Sprintf(`apiVersion: iam.quicbaas.io/v1
 kind: Policy
 metadata:
-  name: test-policy-%d
+  name: %s
   tenant: %s
   description: Test policy
 spec:
@@ -2125,7 +2126,7 @@ spec:
       effect: allow
       actions: ["read"]
       resources: ["*"]
-`, time.Now().UnixNano(), tenantID)
+`, policyName, tenantID)
 
 		tmpFile, err := os.CreateTemp("", "policy-*.yaml")
 		require.NoError(t, err)
@@ -2135,9 +2136,13 @@ spec:
 		require.NoError(t, err)
 		tmpFile.Close()
 
-		// Creating a policy takes tenants:create, which only the system tenant
-		// holds, so a tenant session is refused.
-		expectCrossScopeRefusal(t, cli, "iam", "policy", "apply", "-f", tmpFile.Name())
+		// The tenant admin holds iam_policies:create in its own tenant.
+		_, err = cli.run("iam", "policy", "apply", "-f", tmpFile.Name())
+		require.NoError(t, err, "the tenant admin should apply a policy in its tenant")
+
+		output, err := cli.run("iam", "policy", "get", policyName, "--tenant", tenantID)
+		require.NoError(t, err, "the applied policy should be stored")
+		assert.Contains(t, output, policyName, "get should return the applied policy")
 	})
 }
 
@@ -2173,13 +2178,14 @@ spec:
 	require.NoError(t, err)
 	tmpFile.Close()
 
-	// The apply takes tenants:create, which only the system tenant holds, so
-	// a tenant session is refused and nothing is stored.
-	expectCrossScopeRefusal(t, cli, "iam", "policy", "apply", "-f", tmpFile.Name())
+	// The tenant admin holds iam_policies:create in its own tenant.
+	_, err = cli.run("iam", "policy", "apply", "-f", tmpFile.Name())
+	require.NoError(t, err, "the tenant admin should apply a policy in its tenant")
 
 	t.Run("get-policy", func(t *testing.T) {
-		_, err := cli.runExpectError("iam", "policy", "get", policyName, "--tenant", tenantID)
-		assert.Error(t, err, "a refused apply must not have stored the policy")
+		output, err := cli.run("iam", "policy", "get", policyName, "--tenant", tenantID)
+		require.NoError(t, err, "get should return the applied policy")
+		assert.Contains(t, output, policyName, "get should return the applied policy")
 	})
 
 	t.Run("get-nonexistent-policy", func(t *testing.T) {
@@ -2234,15 +2240,18 @@ spec:
 	require.NoError(t, err)
 	tmpFile.Close()
 
-	// The apply takes tenants:create, which only the system tenant holds, so
-	// a tenant session is refused and nothing is stored.
-	expectCrossScopeRefusal(t, cli, "iam", "policy", "apply", "-f", tmpFile.Name())
+	// The tenant admin holds iam_policies:create in its own tenant.
+	_, err = cli.run("iam", "policy", "apply", "-f", tmpFile.Name())
+	require.NoError(t, err, "the tenant admin should apply a policy in its tenant")
 
 	t.Run("delete-policy", func(t *testing.T) {
-		_, err := cli.runExpectError("iam", "policy", "delete", policyName,
+		_, err := cli.run("iam", "policy", "delete", policyName,
 			"--tenant", tenantID,
 			"--yes")
-		assert.Error(t, err, "a refused apply must leave no policy to delete")
+		require.NoError(t, err, "the tenant admin should delete the policy")
+
+		_, err = cli.runExpectError("iam", "policy", "get", policyName, "--tenant", tenantID)
+		assert.Error(t, err, "a deleted policy must not be returned")
 	})
 }
 
@@ -2277,8 +2286,9 @@ spec:
 		require.NoError(t, err)
 		tmpFile.Close()
 
-		// Validation takes tenants:create, which only the system tenant holds.
-		expectCrossScopeRefusal(t, cli, "iam", "policy", "validate", "-f", tmpFile.Name())
+		// The tenant admin holds iam_policies:test in its own tenant.
+		_, err = cli.run("iam", "policy", "validate", "-f", tmpFile.Name())
+		require.NoError(t, err, "a valid policy should validate")
 	})
 
 	t.Run("validate-invalid-policy", func(t *testing.T) {
@@ -2306,12 +2316,13 @@ func TestCLIPolicyTest(t *testing.T) {
 	cli := newIAMCLITenantSessionContextFor(t, tenantID, proto.name, proto.address)
 
 	t.Run("test-policy", func(t *testing.T) {
-		// A policy test takes tenants:create, which only the system tenant holds.
-		expectCrossScopeRefusal(t, cli, "iam", "policy", "test",
+		// The tenant admin holds iam_policies:test in its own tenant.
+		_, err := cli.run("iam", "policy", "test",
 			"--tenant", tenantID,
 			"--subject", `{"id":"user1","roles":["admin"]}`,
 			"--action", "read",
 			"--resource", "keys/foo")
+		require.NoError(t, err, "the tenant admin should test a policy in its tenant")
 	})
 }
 
@@ -2328,13 +2339,31 @@ func TestCLIAppRegister(t *testing.T) {
 
 	t.Run("register-app", func(t *testing.T) {
 		appName := fmt.Sprintf("test-app-%d", time.Now().UnixNano())
-		// Registering an app takes tenants:create, which only the system
-		// tenant holds, so a tenant session is refused.
-		expectCrossScopeRefusal(t, cli, "iam", "app", "register",
-			"--tenant", tenantID,
-			"--name", appName,
-			"--redirect-uri", "https://example.com/callback")
+		// The tenant admin holds apps:create in its own tenant.
+		appID := registerCLIApp(t, cli, tenantID, appName)
+
+		output, err := cli.run("iam", "app", "get", appID, "--tenant", tenantID)
+		require.NoError(t, err, "the registered app should be stored")
+		assert.Contains(t, output, appName, "get should return the registered app")
 	})
+}
+
+// registerCLIApp registers an app named appName in tenantID through cli and
+// returns its client ID, read from the JSON output.
+func registerCLIApp(t *testing.T, cli *iamCLITestContext, tenantID, appName string) string {
+	t.Helper()
+	output, err := cli.run("iam", "app", "register",
+		"--tenant", tenantID,
+		"--name", appName,
+		"--redirect-uri", "https://example.com/callback",
+		"--output", "json")
+	require.NoError(t, err, "the tenant admin should register an app in its tenant")
+	var app struct {
+		ClientID string `json:"client_id"`
+	}
+	require.NoError(t, cli.unmarshalJSON(output, &app), "register output should be JSON")
+	require.NotEmpty(t, app.ClientID, "register should return the app's client_id")
+	return app.ClientID
 }
 
 // TestCLIAppGet tests the app get command.
@@ -2346,17 +2375,13 @@ func TestCLIAppGet(t *testing.T) {
 
 	// Register an app first
 	appName := fmt.Sprintf("get-app-%d", time.Now().UnixNano())
-	// The register takes tenants:create, which only the system tenant holds,
-	// so a tenant session is refused and no app is stored.
-	expectCrossScopeRefusal(t, cli, "iam", "app", "register",
-		"--tenant", tenantID,
-		"--name", appName,
-		"--redirect-uri", "https://example.com/callback")
-	appID := appName
+	// The tenant admin holds apps:create in its own tenant.
+	appID := registerCLIApp(t, cli, tenantID, appName)
 
 	t.Run("get-app", func(t *testing.T) {
-		_, err := cli.runExpectError("iam", "app", "get", appID, "--tenant", tenantID)
-		assert.Error(t, err, "a refused register must not have stored the app")
+		output, err := cli.run("iam", "app", "get", appID, "--tenant", tenantID)
+		require.NoError(t, err, "get should return the registered app")
+		assert.Contains(t, output, appID, "get should return the registered app")
 	})
 
 	t.Run("get-nonexistent-app", func(t *testing.T) {
@@ -2388,20 +2413,20 @@ func TestCLIAppUpdate(t *testing.T) {
 
 	// Register an app first
 	appName := fmt.Sprintf("update-app-%d", time.Now().UnixNano())
-	// The register takes tenants:create, which only the system tenant holds,
-	// so a tenant session is refused and no app is stored.
-	expectCrossScopeRefusal(t, cli, "iam", "app", "register",
-		"--tenant", tenantID,
-		"--name", appName,
-		"--redirect-uri", "https://example.com/callback")
-	appID := appName
+	// The tenant admin holds apps:create in its own tenant.
+	appID := registerCLIApp(t, cli, tenantID, appName)
 
 	t.Run("update-app", func(t *testing.T) {
-		// An update takes tenants:create as well, so it is refused first.
-		expectCrossScopeRefusal(t, cli, "iam", "app", "update", appID,
+		// The tenant admin holds apps:update in its own tenant.
+		_, err := cli.run("iam", "app", "update", appID,
 			"--tenant", tenantID,
 			"--name", "Updated App Name",
 			"--redirect-uri", "https://updated.example.com/callback")
+		require.NoError(t, err, "the tenant admin should update the app")
+
+		output, err := cli.run("iam", "app", "get", appID, "--tenant", tenantID)
+		require.NoError(t, err, "get should return the updated app")
+		assert.Contains(t, output, "Updated App Name", "get should return the updated name")
 	})
 }
 
@@ -2414,19 +2439,17 @@ func TestCLIAppDelete(t *testing.T) {
 
 	// Register an app to delete
 	appName := fmt.Sprintf("delete-app-%d", time.Now().UnixNano())
-	// The register takes tenants:create, which only the system tenant holds,
-	// so a tenant session is refused and no app is stored.
-	expectCrossScopeRefusal(t, cli, "iam", "app", "register",
-		"--tenant", tenantID,
-		"--name", appName,
-		"--redirect-uri", "https://example.com/callback")
-	appID := appName
+	// The tenant admin holds apps:create in its own tenant.
+	appID := registerCLIApp(t, cli, tenantID, appName)
 
 	t.Run("delete-app", func(t *testing.T) {
-		_, err := cli.runExpectError("iam", "app", "delete", appID,
+		_, err := cli.run("iam", "app", "delete", appID,
 			"--tenant", tenantID,
 			"--yes")
-		assert.Error(t, err, "a refused register must leave no app to delete")
+		require.NoError(t, err, "the tenant admin should delete the app")
+
+		_, err = cli.runExpectError("iam", "app", "get", appID, "--tenant", tenantID)
+		assert.Error(t, err, "a deleted app must not be returned")
 	})
 }
 
@@ -2437,20 +2460,36 @@ func TestCLIAppRotateSecret(t *testing.T) {
 
 	cli := newIAMCLITenantSessionContextFor(t, tenantID, proto.name, proto.address)
 
-	// Register an app
+	// Register an app. The tenant admin holds apps:create in its own tenant.
 	appName := fmt.Sprintf("rotate-app-%d", time.Now().UnixNano())
-	// The register takes tenants:create, which only the system tenant holds,
-	// so a tenant session is refused and no app is stored.
-	expectCrossScopeRefusal(t, cli, "iam", "app", "register",
+	output, err := cli.run("iam", "app", "register",
 		"--tenant", tenantID,
 		"--name", appName,
-		"--redirect-uri", "https://example.com/callback")
-	appID := appName
+		"--redirect-uri", "https://example.com/callback",
+		"--output", "json")
+	require.NoError(t, err, "the tenant admin should register an app in its tenant")
+	var registered struct {
+		ClientID     string `json:"client_id"`
+		ClientSecret string `json:"client_secret"`
+	}
+	require.NoError(t, cli.unmarshalJSON(output, &registered), "register output should be JSON")
+	require.NotEmpty(t, registered.ClientID, "register should return the app's client_id")
 
 	t.Run("rotate-secret", func(t *testing.T) {
-		// Rotating a secret takes tenants:create as well, so it is refused first.
-		expectCrossScopeRefusal(t, cli, "iam", "app", "rotate-secret", appID,
-			"--tenant", tenantID)
+		// Rotating a secret takes tenants:update, which the tenant admin holds
+		// in its own tenant, so the tenant admin rotates it.
+		output, err := cli.run("iam", "app", "rotate-secret", registered.ClientID,
+			"--tenant", tenantID, "--output", "json")
+		require.NoError(t, err, "the tenant admin should rotate its app's secret: %s", output)
+		var rotated struct {
+			ClientID     string `json:"client_id"`
+			ClientSecret string `json:"client_secret"`
+		}
+		require.NoError(t, cli.unmarshalJSON(output, &rotated), "rotate-secret output should be JSON")
+		assert.Equal(t, registered.ClientID, rotated.ClientID)
+		assert.NotEmpty(t, rotated.ClientSecret, "rotate-secret should return the new secret")
+		assert.NotEqual(t, registered.ClientSecret, rotated.ClientSecret,
+			"the rotation must issue a new secret")
 	})
 }
 
@@ -2775,9 +2814,13 @@ spec:
 		require.NoError(t, err)
 		tmpFile.Close()
 
-		// Creating a policy takes tenants:create, which only the system tenant
-		// holds, so the tenant admin is refused.
-		expectCrossScopeRefusal(t, tenantCLI, "iam", "policy", "apply", "-f", tmpFile.Name())
+		// The tenant admin holds iam_policies:create in its own tenant.
+		_, err = tenantCLI.run("iam", "policy", "apply", "-f", tmpFile.Name())
+		require.NoError(t, err, "the tenant admin should apply a policy in its tenant")
+
+		output, err := tenantCLI.run("iam", "policy", "get", policyName, "--tenant", tenantID)
+		require.NoError(t, err, "the applied policy should be stored")
+		assert.Contains(t, output, policyName, "get should return the applied policy")
 	})
 
 	// Step 6: Test access check

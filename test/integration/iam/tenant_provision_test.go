@@ -150,9 +150,153 @@ func TestTenantProvision_SystemPrincipalDeniedTenantData(t *testing.T) {
 		"admin_csr_pem":    string(csrPEM),
 	})
 
+	// The route is registered, so the refusal is the authorization answer.
 	status, body := doBearerRequest(t, cluster, http.MethodGet, tenantUsersPath(tenantID), systemBearer, nil)
-	assert.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, status,
+	assert.Equal(t, http.StatusForbidden, status,
 		"system principal reading tenant %s users must be refused: %s", tenantID, body)
+}
+
+// TestTenantProvision_SystemPrincipalLifecycleOnly checks the system
+// tenant's reach once a tenant has an active owner: it may still update the
+// tenant record and its quotas, but it may not create the tenant's users,
+// bind their roles or revoke their sessions.
+func TestTenantProvision_SystemPrincipalLifecycleOnly(t *testing.T) {
+	cluster := setupTestCluster(t)
+	defer cluster.Close()
+	systemBearer := helpers.AuthPIV(t, cluster.httpEndpoint)
+
+	tenantID := generateUniqueTenantID()
+	csrPEM, keyPEM := newAdminCSR(t)
+	resp := provisionTenant(t, cluster, systemBearer, tenantID, map[string]interface{}{
+		"isolation_type":   "prefix",
+		"admin_enrollment": "cert",
+		"admin_csr_pem":    string(csrPEM),
+	})
+	require.False(t, resp.AdminPending, "a cert-enrolled owner is active at once")
+	require.NotEmpty(t, resp.AdminUserID, "owner user id")
+	defer doBearerRequest(t, cluster, http.MethodDelete, "/api/v1/tenants/"+tenantID, systemBearer, nil)
+
+	ownerPath := tenantUsersPath(tenantID) + url.PathEscape(resp.AdminUserID)
+	refused := []struct {
+		name   string
+		method string
+		path   string
+		body   interface{}
+	}{
+		{
+			name:   "user create",
+			method: http.MethodPost,
+			path:   tenantUsersPath(tenantID),
+			body: map[string]interface{}{
+				"email":    generateUniqueEmail(),
+				"username": generateUniqueUsername(),
+				"name":     "System Reach User",
+				"roles":    []string{resp.AdminRoleID},
+			},
+		},
+		{
+			name:   "role bind",
+			method: http.MethodPost,
+			path:   ownerPath + "/roles",
+			body:   map[string]interface{}{"role_id": resp.AdminRoleID},
+		},
+		{
+			name:   "session revoke",
+			method: http.MethodDelete,
+			path:   ownerPath + "/sessions/",
+		},
+		{
+			name:   "role create",
+			method: http.MethodPost,
+			path:   "/api/v1/tenants/" + tenantID + "/roles",
+			body: map[string]interface{}{
+				"name":        "System Reach Role",
+				"permissions": []string{"kv:get"},
+			},
+		},
+	}
+	// Every route is registered, so the refusal is the authorization answer.
+	for _, tc := range refused {
+		t.Run(tc.name+" refused", func(t *testing.T) {
+			status, body := doBearerRequest(t, cluster, tc.method, tc.path, systemBearer, tc.body)
+			assert.Equal(t, http.StatusForbidden, status,
+				"system principal %s in owned tenant %s must be refused: %s", tc.name, tenantID, body)
+		})
+	}
+
+	// The tenant's own owner reaches the same routes; it revokes its own
+	// sessions last, since that ends its bearer.
+	ctx, cancel := context.WithTimeout(context.Background(), defaultTimeout)
+	defer cancel()
+	ownerBearer, err := helpers.LoginWithCert(ctx, cluster.httpEndpoint, []byte(resp.AdminCertPEM), keyPEM)
+	require.NoError(t, err, "the provisioned owner certificate must log in over mTLS")
+
+	// Role writes need roles:create, which belongs to the tenant's built-in
+	// security officer role and not to the Admin role the owner holds. The
+	// owner enrolls a second user of the tenant with that role, before it
+	// revokes its own sessions, and that user's role create proves the route
+	// serves the tenant's own people.
+	ownerView := pivUserView(t, cluster, pivUser{id: resp.AdminUserID, certPEM: []byte(resp.AdminCertPEM), keyPEM: keyPEM})
+	officer := enrollPIVUser(t, ownerView, tenantID, "role-creator",
+		builtInRoleID(t, tenantID, qrdbsdk.RoleNameSO))
+	officerBearer, err := helpers.LoginWithCert(ctx, cluster.httpEndpoint, officer.certPEM, officer.keyPEM)
+	require.NoError(t, err, "the security officer of tenant %s must log in over mTLS", tenantID)
+	t.Run("role create by the security officer", func(t *testing.T) {
+		status, got := doBearerRequest(t, cluster, http.MethodPost, "/api/v1/tenants/"+tenantID+"/roles", officerBearer,
+			map[string]interface{}{
+				"name":        "Officer Created Role",
+				"permissions": []string{"kv:get"},
+			})
+		assert.True(t, status >= 200 && status < 300,
+			"the security officer of tenant %s creates a role: status %d: %s", tenantID, status, got)
+	})
+
+	ordered := refused[:0:0]
+	revoke := -1
+	for i, tc := range refused {
+		if tc.name == "session revoke" {
+			revoke = i
+			continue
+		}
+		ordered = append(ordered, tc)
+	}
+	require.NotEqual(t, -1, revoke, "the owner checks include the session revoke")
+	ordered = append(ordered, refused[revoke])
+	for _, tc := range ordered {
+		t.Run(tc.name+" by the owner", func(t *testing.T) {
+			body := tc.body
+			if tc.name == "user create" {
+				body = map[string]interface{}{
+					"email":    generateUniqueEmail(),
+					"username": generateUniqueUsername(),
+					"name":     "Owner Created User",
+					"roles":    []string{resp.AdminRoleID},
+				}
+			}
+			status, got := doBearerRequest(t, cluster, tc.method, tc.path, ownerBearer, body)
+			if tc.name == "role create" {
+				// The owner holds the Admin role, which has no roles:create.
+				assert.Equal(t, http.StatusForbidden, status,
+					"the owner of tenant %s may not create roles: %s", tenantID, got)
+				return
+			}
+			assert.True(t, status >= 200 && status < 300 || status == http.StatusConflict,
+				"the owner of tenant %s reaches %s: status %d: %s", tenantID, tc.name, status, got)
+		})
+	}
+
+	t.Run("tenant update allowed", func(t *testing.T) {
+		// No status field: a PUT that sets status answers 400 (#1518).
+		status, body := doBearerRequest(t, cluster, http.MethodPut, "/api/v1/tenants/"+tenantID, systemBearer,
+			map[string]interface{}{"name": "System Reach Tenant"})
+		assert.Equal(t, http.StatusOK, status, "system principal updates tenant %s: %s", tenantID, body)
+	})
+
+	t.Run("quotas update allowed", func(t *testing.T) {
+		status, body := doBearerRequest(t, cluster, http.MethodPatch, "/api/v1/tenants/"+tenantID+"/quotas", systemBearer,
+			map[string]interface{}{"max_databases": 4})
+		assert.Equal(t, http.StatusNoContent, status, "system principal sets tenant %s quotas: %s", tenantID, body)
+	})
 }
 
 // TestTenantProvision_SystemTenantInviteRefused asserts invite enrollment of

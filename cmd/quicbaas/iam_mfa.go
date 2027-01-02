@@ -220,7 +220,7 @@ the TOTP code from your authenticator app and complete the enrollment.
 
 Examples:
   # Complete MFA enrollment
-  quicbaas iam mfa verify enroll_abc123 --code 123456`,
+  quicbaas iam mfa verify enroll_abc123 --tenant acme-corp --user user_abc123 --code 123456`,
 		Args: cobra.ExactArgs(1),
 		RunE: runMFAVerifyCommand,
 	}
@@ -235,6 +235,12 @@ Examples:
 func runMFAVerifyCommand(cmd *cobra.Command, args []string) error {
 	enrollmentID := args[0]
 
+	if globalTenantID == "" {
+		return errors.Newf(errors.ErrInvalidInput, "iam.mfa.verify", "--tenant flag is required")
+	}
+	if mfaUserID == "" {
+		return errors.Newf(errors.ErrInvalidInput, "iam.mfa.verify", "--user flag is required")
+	}
 	if mfaCode == "" {
 		return errors.Newf(errors.ErrInvalidInput, "iam.mfa.verify", "--code flag is required")
 	}
@@ -249,7 +255,7 @@ func runMFAVerifyCommand(cmd *cobra.Command, args []string) error {
 	defer cancel()
 
 	log.Debugf("Completing MFA enrollment: %s", enrollmentID)
-	if err := iamClient.CompleteMFAEnrollment(ctx, enrollmentID, mfaCode); err != nil {
+	if err := iamClient.CompleteMFAEnrollment(ctx, globalTenantID, mfaUserID, enrollmentID, mfaCode); err != nil {
 		return formatError(err)
 	}
 

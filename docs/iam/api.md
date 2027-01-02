@@ -723,6 +723,19 @@ Response:
 POST /api/v1/tenants/{tenant_id}/apps/{client_id}/rotate-secret
 ```
 
+Requires `tenants:update` in the URL tenant, on REST, gRPC
+(`IAMService/RotateAppSecret`) and MCP (`quicbaas_iam_app_rotate_secret`):
+the tenant's Admin holds it. The caller must also be able to grant every
+scope the client holds; otherwise the rotation is refused with 403 and the
+old secret stays valid. A system principal that names another tenant is
+refused.
+
+Changing a client's `token_endpoint_auth_method`, certificate thumbprint,
+`jwks` or `jwks_uri` replaces its credential too, so `PUT …/apps/{client_id}`
+with such a change needs `tenants:create` and the same scope check besides
+`apps:update`, on REST, gRPC and MCP. On the embedded SDK both operations
+need a caller identity and no permission.
+
 ---
 
 ## Policy API
@@ -736,15 +749,15 @@ for the QuicBaaS-owned policy store that is still in place.
 
 | Method | Path (`/api/v1/tenants/{tenant_id}` +) | Permission (`resource:action`) |
 |--------|----------------------------------------|--------------------------------|
-| GET | `/policies/` | `tenants:read` |
-| POST | `/policies/` | `tenants:create` |
-| GET | `/policies/{policy_name}` | `tenants:read` |
-| PUT | `/policies/{policy_name}` | `tenants:create` |
-| DELETE | `/policies/{policy_name}` | `tenants:delete` |
-| POST | `/policies/validate` | `tenants:create` |
-| POST | `/policies/test` | `tenants:create` |
-| POST | `/policies/simulate` | `tenants:create` |
-| POST | `/policies/effective-permissions` | `tenants:create` |
+| GET | `/policies/` | `iam_policies:list` |
+| POST | `/policies/` | `iam_policies:create` |
+| GET | `/policies/{policy_name}` | `iam_policies:read` |
+| PUT | `/policies/{policy_name}` | `iam_policies:update` |
+| DELETE | `/policies/{policy_name}` | `iam_policies:delete` |
+| POST | `/policies/validate` | `iam_policies:test` |
+| POST | `/policies/test` | `iam_policies:test` |
+| POST | `/policies/simulate` | `iam_policies:test` |
+| POST | `/policies/effective-permissions` | `iam_policies:test` |
 
 Over gRPC, the same operations are `IAMService` `CreatePolicy`, `GetPolicy`,
 `UpdatePolicy`, `DeletePolicy`, `ListPolicies`, `ValidatePolicy` and

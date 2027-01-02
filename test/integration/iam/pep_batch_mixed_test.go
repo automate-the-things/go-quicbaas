@@ -69,7 +69,7 @@ func TestPEPBatchCheck_MixedItems_AllProtocols(t *testing.T) {
 		},
 	}
 	var created iam.Policy
-	require.NoError(t, admin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
+	require.NoError(t, admin.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/policies", tenantID), policy, &created))
 
 	bearer, err := resolver.bearer(context.Background())
 	require.NoError(t, err, "resolver bearer")

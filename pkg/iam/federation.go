@@ -37,7 +37,6 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	dberrors "github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
-	sdktransport "github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // FederationManager orchestrates external IdP authentication.
@@ -227,7 +226,11 @@ func WithFederationAuditLogger(logger AuditLogger) FederationManagerOption {
 	}
 }
 
-// WithFederationHTTPClient sets the HTTP client for OIDC discovery.
+// WithFederationHTTPClient replaces the HTTP client federation sends every
+// request with (discovery, token exchange, userinfo and JWKS). The default
+// client refuses connections to loopback, private, link-local and other
+// reserved addresses; a replacement carries no such check, so it is meant for
+// tests only.
 func WithFederationHTTPClient(client *http.Client) FederationManagerOption {
 	return func(m *DefaultFederationManager) {
 		m.httpClient = client
@@ -282,7 +285,7 @@ func WithFederationBootstrapGate(gate AdminPresenceChecker) FederationManagerOpt
 // NewFederationManager creates a new federation manager.
 func NewFederationManager(opts ...FederationManagerOption) (*DefaultFederationManager, error) {
 	m := &DefaultFederationManager{
-		httpClient:        sdktransport.NewTLS13Client(0),
+		httpClient:        newFederationHTTPClient(),
 		clientCache:       make(map[string]*oauthClientCacheEntry),
 		idTokenValidators: make(map[string]*idTokenValidatorEntry),
 		cacheTTL:          1 * time.Hour,
@@ -867,7 +870,7 @@ func (m *DefaultFederationManager) HandleCallback(ctx context.Context, stateToke
 	}
 
 	// Exchange code for tokens
-	token, err := oauthConfig.Exchange(ctx, authCode)
+	token, err := oauthConfig.Exchange(context.WithValue(ctx, oauth2.HTTPClient, m.httpClient), authCode)
 	if err != nil {
 		m.logAuthEvent(ctx, state.TenantID, nil, provider, "callback", false,
 			map[string]interface{}{"error": err.Error()})

@@ -231,6 +231,16 @@ func (s *inviteActivationService) ActivateFIDO2Finish(ctx context.Context, tenan
 		return nil, err
 	}
 
+	// An administrator's activation can make the tenant's first owner, so it
+	// runs under the tenant's first-owner claim, the one PIV activation,
+	// first-owner invites and provisioning take too.
+	claim, err := s.holdOwnerActivation(ctx, record)
+	if err != nil {
+		return nil, err
+	}
+	activated := false
+	defer func() { iam.EndTenantOwnerClaim(ctx, claim, activated) }()
+
 	// Invite activation does not mint a session: it transitions the account
 	// to active and the user logs in afterwards. The gate has already refused
 	// the ceremony if this account's policy required hardware.
@@ -269,6 +279,7 @@ func (s *inviteActivationService) ActivateFIDO2Finish(ctx context.Context, tenan
 		}
 		activation.Warning = InviteActivationWarningReconciled
 	}
+	activated = true
 
 	// A one-time token that cannot be recorded as spent stays redeemable, so
 	// a failed redeem is reported rather than treated as success.
@@ -306,6 +317,32 @@ type pivInviteActivator interface {
 // activatePIV runs a PIV activation through activator and reports the
 // activated user's id.
 func (s *inviteActivationService) activatePIV(ctx context.Context, activator pivInviteActivator, tenantID, token string, certPEM []byte) (*InviteActivation, error) {
+	// The invite is resolved first only to learn whose activation this is:
+	// an administrator's runs under the tenant's first-owner claim, the one
+	// WebAuthn activation, first-owner invites and provisioning take too.
+	// The activator validates the invite itself; an unusable one is refused
+	// there with its own answer.
+	inviteStore, err := s.inviteStore(ctx)
+	if err != nil {
+		return nil, err
+	}
+	record, err := inviteStore.Lookup(ctx, tenantID, token)
+	if err != nil {
+		return nil, err
+	}
+	claim, err := s.holdOwnerActivation(ctx, record)
+	if err != nil {
+		return nil, err
+	}
+	activated := false
+	defer func() {
+		// The activator redeems the invite before it enrolls the
+		// certificate. After a failure the invitee gets its claim back only
+		// while its invite is still usable: a spent one can never activate,
+		// so its claim would block a replacement for nothing.
+		iam.EndTenantOwnerClaim(ctx, claim, activated || (claim != nil && inviteSpent(ctx, inviteStore, tenantID, token)))
+	}()
+
 	// PIVActivator resolves the invite before it parses the certificate and
 	// consumes it last, so the lookup, validation and redeem are its own. The
 	// user ID comes from the invite it resolved before consuming it: a
@@ -314,7 +351,37 @@ func (s *inviteActivationService) activatePIV(ctx context.Context, activator piv
 	if err != nil {
 		return nil, err
 	}
+	activated = true
 	return &InviteActivation{UserID: userID}, nil
+}
+
+// inviteReadTimeout bounds the detached read of an invite after a failed
+// activation.
+const inviteReadTimeout = 10 * time.Second
+
+// inviteSpent reports whether the invite can no longer be used: it was
+// redeemed, it expired, or it is gone. The read is detached from ctx, whose
+// cancellation may be what failed the activation. A read that fails for any
+// other reason answers false, so a usable invite keeps its claim.
+func inviteSpent(ctx context.Context, store iam.InviteStore, tenantID, token string) bool {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), inviteReadTimeout)
+	defer cancel()
+	record, err := store.Lookup(ctx, tenantID, token)
+	if err != nil {
+		return iam.IsInviteUnusable(err)
+	}
+	return record.Used || time.Now().After(record.ExpiresAt)
+}
+
+// holdOwnerActivation takes the tenant's first-owner claim for the activation
+// of the invite's user when that user is one of the tenant's administrators,
+// and returns nil when it is not.
+func (s *inviteActivationService) holdOwnerActivation(ctx context.Context, record *iam.InviteRecord) (*iam.TenantOwnerClaim, error) {
+	store, err := s.identityStore(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return store.HoldOwnerActivation(ctx, record.TenantID, record.UserID)
 }
 
 // usableInvite validates the scope and resolves the token to an invite that

@@ -129,7 +129,15 @@ func checkPermissionSeams(src string) (listed map[string]struct{}, problems []st
 		if !ok || len(spec.Names) != 1 || len(spec.Values) != 1 || spec.Names[0].Name != "frozenRoutePermissions" {
 			return true
 		}
-		table, ok := spec.Values[0].(*ast.CompositeLit)
+		value := spec.Values[0]
+		// The table is the argument of withSharedIAMPermissions, which adds the
+		// in-tenant IAM routes of pkg/authzmap to it.
+		if call, wrapped := value.(*ast.CallExpr); wrapped && len(call.Args) == 1 {
+			if fn, ident := call.Fun.(*ast.Ident); ident && fn.Name == "withSharedIAMPermissions" {
+				value = call.Args[0]
+			}
+		}
+		table, ok := value.(*ast.CompositeLit)
 		if !ok {
 			return true
 		}
@@ -185,6 +193,9 @@ func TestPermissionLiterals_OnlyListedSeams(t *testing.T) {
 	table := func(rows string) string {
 		return "var frozenRoutePermissions = map[string]frozenPermission{\n" + rows + "\n}\n"
 	}
+	wrapped := func(rows string) string {
+		return "var frozenRoutePermissions = withSharedIAMPermissions(map[string]frozenPermission{\n" + rows + "\n})\n"
+	}
 	const listedRow = `"GET /kv": {auth: RouteAuthPermission, resource: "kv", action: "get"},`
 
 	cases := []struct {
@@ -220,6 +231,15 @@ func TestPermissionLiterals_OnlyListedSeams(t *testing.T) {
 		{
 			"action is not a literal", block + table(`"GET /a": {auth: RouteAuthPermission, resource: "kv", action: "g" + "et"},`),
 			[]string{"GET /a: resource or action is not a string literal"},
+		},
+		{"listed literal in the wrapped table", block + wrapped(listedRow), nil},
+		{
+			"unlisted literal in the wrapped table", block + wrapped(`"GET /a": {auth: RouteAuthPermission, resource: "kv", action: "delete"},`),
+			[]string{"GET /a: kv:delete is a literal the seam block does not list"},
+		},
+		{
+			"table wrapped by another function", block + "var frozenRoutePermissions = other(map[string]frozenPermission{})\n",
+			[]string{"found 0 frozenRoutePermissions tables, want 1"},
 		},
 		{"missing table", block, []string{"found 0 frozenRoutePermissions tables, want 1"}},
 	}

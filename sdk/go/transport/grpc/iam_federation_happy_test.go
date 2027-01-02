@@ -15,6 +15,7 @@ package grpc
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"google.golang.org/grpc"
@@ -155,17 +156,27 @@ func TestIAMFederation_RefusesExplicitEmailDomains(t *testing.T) {
 		{"typed update with an empty list", "UpdateProvider", &cli.UpdateProviderOptions{TenantID: "t1", ProviderID: "pr1", AllowedEmailDomains: []string{}}},
 		{"map update with an empty list", "UpdateProvider", map[string]interface{}{"tenant_id": "t1", "provider_id": "pr1", "allowed_email_domains": []string{}}},
 		{"typed create with an empty list", "CreateProvider", &cli.CreateProviderOptions{TenantID: "t1", ProviderID: "pr1", Name: "Okta", AllowedEmailDomains: []string{}}},
+		{"typed create with linking and a domain", "CreateProvider", &cli.CreateProviderOptions{TenantID: "t1", ProviderID: "pr1", Name: "Okta", AutoProvision: true, AllowLinking: true, AllowedEmailDomains: []string{"example.com"}}},
 	}
 	for _, tc := range refused {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := h.handleRequest(context.Background(), svc, tc.method, tc.req); !errors.IsInvalidInput(err) {
+			_, err := h.handleRequest(context.Background(), svc, tc.method, tc.req)
+			if !errors.IsInvalidInput(err) {
 				t.Fatalf("%s = %v, want invalid input", tc.method, err)
+			}
+			if !strings.Contains(err.Error(), "allowed email domains cannot be set over the gRPC transport") {
+				t.Fatalf("%s = %v, want the refusal of allowed email domains", tc.method, err)
 			}
 		})
 	}
 	t.Run("typed update without a list succeeds", func(t *testing.T) {
 		if _, err := h.handleRequest(context.Background(), svc, "UpdateProvider", &cli.UpdateProviderOptions{TenantID: "t1", ProviderID: "pr1"}); err != nil {
 			t.Fatalf("UpdateProvider = %v, want success", err)
+		}
+	})
+	t.Run("typed create with auto-provision and no list succeeds", func(t *testing.T) {
+		if _, err := h.handleRequest(context.Background(), svc, "CreateProvider", &cli.CreateProviderOptions{TenantID: "t1", ProviderID: "pr1", Name: "Okta", AutoProvision: true}); err != nil {
+			t.Fatalf("CreateProvider = %v, want success", err)
 		}
 	})
 }

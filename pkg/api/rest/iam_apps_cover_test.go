@@ -38,6 +38,8 @@ const (
 	// appsKVReaderRole grants kv:read, the one permission an app-handler
 	// caller may grant through the grantor gate.
 	appsKVReaderRole = "kv-reader"
+	// appsCredentialRole grants the permission a credential change takes.
+	appsCredentialRole = "credential-admin"
 )
 
 // appMockService exposes a real AppManager to the IAM handlers.
@@ -60,7 +62,10 @@ func setupAppHandler(t *testing.T) (*IAMHandler, func()) {
 	require.NoError(t, err)
 
 	manager := iam.NewAppManager(iam.NewBackendStorage(newIntrospectMemKV()), tenantMgr,
-		iam.WithGrantorPermissions(rbactest.New(map[string][]string{appsKVReaderRole: {"kv:read"}})))
+		iam.WithGrantorPermissions(rbactest.New(map[string][]string{
+			appsKVReaderRole:   {"kv:read"},
+			appsCredentialRole: {iam.AppCredentialUpdatePermission},
+		})))
 
 	log, err := logger.New(logger.LogConfig{Level: "error", Format: "json", Output: "stdout"})
 	require.NoError(t, err)

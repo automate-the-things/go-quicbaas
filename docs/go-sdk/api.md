@@ -457,7 +457,7 @@ type Client interface {
     DeleteWebAuthnCredentials(ctx context.Context, tenantID, userID string) (int, error)
     GetMFAStatus(ctx context.Context, tenantID, userID string) (*cli.MFAStatus, error)
     BeginMFAEnrollment(ctx context.Context, tenantID, userID, method string) (*cli.MFAEnrollment, error)
-    CompleteMFAEnrollment(ctx context.Context, enrollmentID, code string) error
+    CompleteMFAEnrollment(ctx context.Context, tenantID, userID, enrollmentID, code string) error
     DisableMFA(ctx context.Context, tenantID, userID string) error
     GetBackupCodeStatus(ctx context.Context, tenantID, userID string) (*cli.BackupCodeStatus, error)
     GenerateBackupCodes(ctx context.Context, tenantID, userID string) ([]string, error)

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
@@ -115,7 +116,9 @@ func TestEmbeddedAppClient_RoundTrip(t *testing.T) {
 		t.Errorf("stored name = %q, want %q", stored.Name, "Client RT renamed")
 	}
 
-	rot, err := client.RotateSecret(ctx, "tenant-a", app.ClientID)
+	// A rotation is made by an identified caller.
+	callerCtx := qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{Subject: "alice", TenantID: "tenant-a"})
+	rot, err := client.RotateSecret(callerCtx, "tenant-a", app.ClientID)
 	if err != nil {
 		t.Fatalf("RotateSecret: %v", err)
 	}

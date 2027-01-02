@@ -91,7 +91,7 @@ func newStateTenant(t *testing.T, label string) *stateTenant {
 	systemBearer, err := helpers.AuthSystemAdminContext(ctx, baseURL)
 	require.NoError(t, err, "system admin login")
 	tenantID := uniqueName("itest-state-" + label)
-	_, err = helpers.ProvisionTenant(ctx, baseURL, tenantID, systemBearer)
+	provisioned, err := helpers.ProvisionTenant(ctx, baseURL, tenantID, systemBearer)
 	require.NoError(t, err, "provision tenant %s", tenantID)
 	t.Cleanup(func() {
 		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), time.Minute)
@@ -105,7 +105,11 @@ func newStateTenant(t *testing.T, label string) *stateTenant {
 		}
 	})
 
-	operator, err := helpers.EnrollTenantOperatorIn(ctx, baseURL, tenantID)
+	// The tenant's own admin enrols the operator: the system tenant does not
+	// reach a tenant's users.
+	adminBearer, err := helpers.LoginWithCert(ctx, baseURL, provisioned.AdminCertPEM, provisioned.AdminKeyPEM)
+	require.NoError(t, err, "tenant admin login in %s", tenantID)
+	operator, err := helpers.EnrollTenantOperatorIn(ctx, baseURL, tenantID, adminBearer)
 	require.NoError(t, err, "enrol operator in %s", tenantID)
 	return &stateTenant{id: tenantID, certPEM: operator.AdminCertPEM, keyPEM: operator.AdminKeyPEM}
 }

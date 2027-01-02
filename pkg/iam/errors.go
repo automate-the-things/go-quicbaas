@@ -66,7 +66,7 @@ func (e *CertificateClientGrantError) Error() string {
 }
 
 // CertificateClientSecretMethodError is returned when a client's own update,
-// AppManager.UpdateAppByClient, would switch a client of a certificate method to a method that needs a client secret. Such a client
+// AppManager.UpdateRegisteredClient, would switch a client of a certificate method to a method that needs a client secret. Such a client
 // was never issued a secret it holds, so it would be locked out. Nothing was
 // written.
 type CertificateClientSecretMethodError struct {
@@ -1106,6 +1106,13 @@ var (
 		Code: dberrors.ErrInvalidInput,
 		Op:   "iam.tenant",
 		Err:  &IAMMessageError{Message: "tenant request carries a field the tenant does not store"},
+	}
+
+	// ErrTenantHasActiveOwner refuses a first-owner invite for a tenant that already has an active owner.
+	ErrTenantHasActiveOwner = &dberrors.QBError{
+		Code: dberrors.ErrForbidden,
+		Op:   "iam.tenant.first_owner_invite",
+		Err:  &IAMMessageError{Message: "the tenant already has an active owner"},
 	}
 
 	// ErrInvalidTokenEndpointAuthMethod is returned when a token endpoint

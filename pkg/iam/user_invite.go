@@ -124,8 +124,17 @@ func InviteURL(origin, tenantID, token string) string {
 // The create is atomic from the caller's view: if the invite cannot be issued
 // or attached, the user is deleted and any minted token spent before the error
 // is returned. A rollback that itself fails is reported as *UserRollbackError.
+//
+// The invite is recorded as issued by the tenant itself, so its activation is
+// allowed when the tenant already has an owner. A first-owner invite goes
+// through CreateFirstOwnerInvite and has no such record.
 func (s *IdentityStore) CreateInvitedUser(ctx context.Context, tenantID string, opts CreateUserOptions,
 	invites InviteStore, ttl time.Duration) (*User, string, *InviteRecord, error) {
+	return s.createInvitedUser(ctx, tenantID, opts, invites, ttl, true)
+}
+
+func (s *IdentityStore) createInvitedUser(ctx context.Context, tenantID string, opts CreateUserOptions,
+	invites InviteStore, ttl time.Duration, tenantIssued bool) (*User, string, *InviteRecord, error) {
 	// The request is judged before the server's wiring: a malformed request
 	// is refused as malformed, never as "try again later" (#335).
 	if _, err := validateCreateUserOptions(tenantID, opts); err != nil {
@@ -145,6 +154,19 @@ func (s *IdentityStore) CreateInvitedUser(ctx context.Context, tenantID string, 
 	}
 	if !pending {
 		return user, "", nil, nil
+	}
+
+	created := false
+	if tenantIssued {
+		mark, err := s.markTenantIssuedInvite(ctx, tenantID, user.ID, ClampInviteTTL(ttl))
+		if err != nil {
+			return nil, "", nil, s.rollbackInvitedUser(ctx, tenantID, user.ID, invites, "", err)
+		}
+		defer func() {
+			if !created {
+				EndTenantOwnerClaim(ctx, mark, true)
+			}
+		}()
 	}
 
 	token, record, err := invites.Create(ctx, tenantID, user.ID, ClampInviteTTL(ttl))
@@ -169,6 +191,7 @@ func (s *IdentityStore) CreateInvitedUser(ctx context.Context, tenantID string, 
 	if updated != nil {
 		user = updated
 	}
+	created = true
 	return user, token, record, nil
 }
 

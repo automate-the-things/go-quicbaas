@@ -56,9 +56,9 @@ Roles only; users are go-qrdb's and are administered over the IAM surface
 
 | SDK method | REST / QUIC | gRPC / Unix | MCP tool | Embedded | Permission (REST) | Permission (gRPC, MCP) |
 |---|---|---|---|---|---|---|
-| `CreateRole` | `POST /api/v1/tenants/{tenant_id}/roles/` | `QuicBaaS.CreateRole` | `qrdb_role_create` | yes | `tenants:create` | `roles:create` |
-| `ListRoles` | `GET /api/v1/tenants/{tenant_id}/roles/` | `QuicBaaS.ListRoles` | `qrdb_role_list` | yes | `tenants:read` | `roles:list` |
-| `DeleteRole` | `DELETE /api/v1/tenants/{tenant_id}/roles/{role_id}` | `QuicBaaS.DeleteRole` | `qrdb_role_delete` | yes | `tenants:delete` | `roles:delete` |
+| `CreateRole` | `POST /api/v1/tenants/{tenant_id}/roles/` | `QuicBaaS.CreateRole` | `qrdb_role_create` | yes | `roles:create` | `roles:create` |
+| `ListRoles` | `GET /api/v1/tenants/{tenant_id}/roles/` | `QuicBaaS.ListRoles` | `qrdb_role_list` | yes | `roles:list` | `roles:list` |
+| `DeleteRole` | `DELETE /api/v1/tenants/{tenant_id}/roles/{role_id}` | `QuicBaaS.DeleteRole` | `qrdb_role_delete` | yes | `roles:delete` | `roles:delete` |
 | `AssignRole` | `POST /api/v1/tenants/{tenant_id}/users/{user_id}/roles` | `QuicBaaS.AssignRole` | `qrdb_role_assign` | yes | `roles:assign` | `roles:assign` |
 | `RevokeRole` | `DELETE /api/v1/tenants/{tenant_id}/users/{user_id}/roles/{role}` | `QuicBaaS.RevokeRole` | `quicbaas_role_revoke` | yes | `roles:unassign` | `roles:unassign` |
 
@@ -92,9 +92,9 @@ than sending an empty value.
 
 | Transport | Request | Name | Permission |
 |---|---|---|---|
-| REST / QUIC | `POST /api/v1/tenants/{tenant_id}/policies/validate` | `?name=` query parameter | `tenants:create` |
-| gRPC / Unix | `IAMService.ValidatePolicy` | `ValidatePolicyRequest.name` (field 3) | `tenants:create` |
-| MCP | `quicbaas_iam_policy_validate` | top-level `name` argument | `tenants:create` |
+| REST / QUIC | `POST /api/v1/tenants/{tenant_id}/policies/validate` | `?name=` query parameter | `iam_policies:test` |
+| gRPC / Unix | `IAMService.ValidatePolicy` | `ValidatePolicyRequest.name` (field 3) | `iam_policies:test` |
+| MCP | `quicbaas_iam_policy_validate` | top-level `name` argument | `iam_policies:test` |
 | Embedded | `quicbaas.IAM.Policy/Validate`; `spec_yaml` is required | `Name` | none |
 
 A mismatch is a validation result, not a transport error: the response is

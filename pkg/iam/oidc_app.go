@@ -388,28 +388,40 @@ func (m *AppManager) UpdateApp(ctx context.Context, clientID string, opts Update
 }
 
 // UpdateAppInTenant updates an application, requiring it to belong to tenantID.
-// An empty tenantID falls back to the unscoped lookup. It is the update of an
-// administrator, who may switch a certificate client to a method that needs a
-// secret and then rotate the secret.
+// An empty tenantID falls back to the unscoped lookup.
+//
+// It is the update of a caller on a network transport: a change of the
+// client's credential (changesCredential) needs AppCredentialUpdatePermission
+// besides the client's scopes. An administrator may switch a certificate
+// client to a method that needs a secret and then rotate the secret.
 func (m *AppManager) UpdateAppInTenant(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
-	return m.updateApp(ctx, tenantID, clientID, opts, false)
+	return m.updateApp(ctx, appCallerNetwork, tenantID, clientID, opts)
 }
 
-// UpdateAppByClient is the update a client makes of its own registration
-// (RFC 7592), requiring it to belong to tenantID. It is UpdateAppInTenant,
-// except that it refuses an update that switches a record of a certificate
-// method to a method that needs a client secret, with *AppMetadataError
-// wrapping *CertificateClientSecretMethodError. A certificate client holds no
-// secret, so its own switch would lock it out. The check runs on the record
-// the guarded write replaces, before any field is applied, so a method changed
+// UpdateRegisteredClient is UpdateAppInTenant for a client that manages its
+// own registration (RFC 7592) and was authenticated by its registration
+// access token. A credential change needs the client's scopes only.
+//
+// It refuses an update that switches a record of a certificate method to a
+// method that needs a client secret, with *AppMetadataError wrapping
+// *CertificateClientSecretMethodError. A certificate client holds no secret,
+// so its own switch would lock it out. The check runs on the record the
+// guarded write replaces, before any field is applied, so a method changed
 // meanwhile is the one decided on.
-func (m *AppManager) UpdateAppByClient(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
-	return m.updateApp(ctx, tenantID, clientID, opts, true)
+func (m *AppManager) UpdateRegisteredClient(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
+	return m.updateApp(ctx, appCallerRegistration, tenantID, clientID, opts)
 }
 
-// updateApp is the body of UpdateAppInTenant and UpdateAppByClient; byClient
-// marks the client's own update.
-func (m *AppManager) updateApp(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions, byClient bool) (*Application, error) {
+// UpdateAppEmbedded is UpdateAppInTenant for the embedded transport, where
+// linking the SDK is the grant: a credential change needs a caller identity
+// and no permission. Submitted scopes are gated as on every transport.
+func (m *AppManager) UpdateAppEmbedded(ctx context.Context, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
+	return m.updateApp(ctx, appCallerEmbedded, tenantID, clientID, opts)
+}
+
+// updateApp is the one body of the application updates; caller is the kind of
+// caller the update comes from.
+func (m *AppManager) updateApp(ctx context.Context, caller appCaller, tenantID, clientID string, opts UpdateAppOptions) (*Application, error) {
 	// A field Application cannot store is refused, never dropped.
 	if fields := opts.unstoredFields(); len(fields) > 0 {
 		return nil, &AppMetadataError{Cause: &AppFieldNotStoredError{Fields: fields}}
@@ -435,7 +447,20 @@ func (m *AppManager) updateApp(ctx context.Context, tenantID, clientID string, o
 			}
 			authorized = true
 		}
-		if err := applyAppUpdate(app, opts, byClient); err != nil {
+		// A credential change hands the caller the client's authority, so
+		// it is checked over the scopes the client holds after the update:
+		// the submitted ones, or else the stored ones. It is decided on the
+		// record this try replaces, so every try decides again.
+		if changesCredential(app, opts) {
+			scopes := app.Scopes
+			if opts.Scopes != nil {
+				scopes = *opts.Scopes
+			}
+			if err := m.authorizeCredentialChange(ctx, caller, app.TenantID, app.ClientID, scopes); err != nil {
+				return false, err
+			}
+		}
+		if err := applyAppUpdate(app, opts, caller); err != nil {
 			return false, err
 		}
 		app.Updated = time.Now()
@@ -525,12 +550,12 @@ const appUpdateTries = 4
 
 // applyAppUpdate applies the requested fields of opts to app. A refused field
 // returns an error with app possibly part-changed: the caller then writes
-// nothing. byClient marks the client's own update, which may not switch a
+// nothing. A client's own update (appCallerRegistration) may not switch a
 // certificate method to a method that needs a secret.
-func applyAppUpdate(app *Application, opts UpdateAppOptions, byClient bool) error {
+func applyAppUpdate(app *Application, opts UpdateAppOptions, caller appCaller) error {
 	// app is the record the guarded write replaces, so the method it holds
 	// now is the one the switch is decided on.
-	if byClient && opts.TokenEndpointAuthMethod != nil &&
+	if caller == appCallerRegistration && opts.TokenEndpointAuthMethod != nil &&
 		!methodAcceptsSecret(app.TokenEndpointAuthMethod) && methodNeedsSecret(*opts.TokenEndpointAuthMethod) {
 		return &AppMetadataError{Cause: &CertificateClientSecretMethodError{
 			From: app.TokenEndpointAuthMethod, To: *opts.TokenEndpointAuthMethod,
@@ -662,6 +687,19 @@ func applyMTLSUpdate(app *Application, opts UpdateAppOptions) error {
 	return nil
 }
 
+// changesCredential reports whether an update changes the client's credential:
+// its token endpoint auth method, its certificate pin, its JWK Set or the
+// address of that set, to a value other than the stored one.
+func changesCredential(app *Application, opts UpdateAppOptions) bool {
+	changes := func(submitted *string, stored string) bool {
+		return submitted != nil && *submitted != stored
+	}
+	return changes(opts.TokenEndpointAuthMethod, app.TokenEndpointAuthMethod) ||
+		changes(opts.MTLSCertThumbprint, app.MTLSCertThumbprint) ||
+		changes(opts.JWKS, app.JWKS) ||
+		changes(opts.JWKSURI, app.JWKSURI)
+}
+
 // applyKeySetUpdate applies the jwks and jwks_uri an update carries. Either one
 // replaces the other and a pinned thumbprint. A client that leaves
 // self_signed_tls_client_auth leaves its set too, so the certificates do not
@@ -746,8 +784,25 @@ func (m *AppManager) RotateSecret(ctx context.Context, clientID string) (*Applic
 
 // RotateSecretInTenant generates a new client secret for an application,
 // requiring it to belong to tenantID. An empty tenantID falls back to the
-// unscoped lookup.
+// unscoped lookup. It is the rotation of a caller on a network transport,
+// whose route already took AppCredentialPermission: the caller must also hold
+// the client's scopes.
 func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientID string) (*Application, error) {
+	return m.rotateSecret(ctx, tenantID, clientID, m.authorizeScopeGrant)
+}
+
+// RotateSecretEmbedded is RotateSecretInTenant for the embedded transport,
+// where linking the SDK is the grant: it needs a caller identity and no
+// permission.
+func (m *AppManager) RotateSecretEmbedded(ctx context.Context, tenantID, clientID string) (*Application, error) {
+	return m.rotateSecret(ctx, tenantID, clientID,
+		func(ctx context.Context, tenantID, clientID string, scopes []string) error {
+			return m.authorizeCredentialChange(ctx, appCallerEmbedded, tenantID, clientID, scopes)
+		})
+}
+
+func (m *AppManager) rotateSecret(ctx context.Context, tenantID, clientID string,
+	authorize func(ctx context.Context, tenantID, clientID string, scopes []string) error) (*Application, error) {
 	// One secret per call: a try that loses its write sets the same one on
 	// the record it reads again.
 	clientSecret, hashedSecret, err := generateClientSecret()
@@ -758,6 +813,12 @@ func (m *AppManager) RotateSecretInTenant(ctx context.Context, tenantID, clientI
 	app, err := m.replaceAppGuarded(ctx, clientID, func() (*Application, error) {
 		return m.resolveApp(ctx, tenantID, clientID)
 	}, func(app *Application) (bool, error) {
+		// A new secret hands the caller the client's authority, so the
+		// caller is checked over the scopes of the record this try
+		// replaces. A refusal leaves the stored secret as it was.
+		if err := authorize(ctx, app.TenantID, app.ClientID, app.Scopes); err != nil {
+			return false, err
+		}
 		app.ClientSecret = hashedSecret
 		app.Updated = time.Now()
 		return true, nil

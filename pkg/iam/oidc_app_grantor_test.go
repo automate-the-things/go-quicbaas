@@ -37,8 +37,17 @@ func newGrantorRBAC() *fakeRBACClient {
 	return &fakeRBACClient{permsByRole: map[string][]string{
 		"reader":             {"x:read"},
 		"x-admin":            {"x:*"},
+		"credential-admin":   {"tenants:create"},
+		"secret-rotator":     {"apps:update", "tenants:update"},
+		"app-admin":          {"apps:update", "tenants:create"},
 		"orchestrator-admin": {"orchestrator:agent_heartbeat"},
 	}}
+}
+
+// withAppAdminGrants gives an AppManager the grants of newGrantorRBAC, whose
+// app-admin role may change a client's credential.
+func withAppAdminGrants() AppManagerOption {
+	return WithGrantorPermissions(&fakePermissionResolver{client: newGrantorRBAC()})
 }
 
 // grantorContext binds a verified qrdb identity in tenant-1 holding roles.

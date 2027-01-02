@@ -39,16 +39,17 @@ func authTestClient() *http.Client {
 	return helpers.NewHTTPClient(15 * time.Second)
 }
 
-// appRegistrarClient returns the client that registers the OAuth2 application.
-// POST /api/v1/tenants/{tenant_id}/apps/ needs tenants:create, a
-// platform-operator permission that only the system tenant's admin can
-// exercise, so the registration is sent as the fixture system admin. Every
+// appRegistrar returns the tenant the OAuth2 application is registered in and
+// the client that registers it. POST /api/v1/tenants/{tenant_id}/apps/ needs
+// apps:create in that tenant, which the tenant's own admin holds; the system
+// tenant has no reach into another tenant's apps. So both come from the
+// suite's tenant principal of the cluster the registration is sent to. Every
 // other request of this file keeps authTestClient: the token grant is the
 // login ceremony, and the orchestrator calls present the minted bearer or, on
 // the negative path, none.
-func appRegistrarClient(t *testing.T) *http.Client {
+func appRegistrar(t *testing.T) (tenantID string, client *http.Client) {
 	t.Helper()
-	return helpers.NewSystemAdminHTTPClient(t, 15*time.Second)
+	return helpers.TenantRegistrar(t, env.quicbaasURL, 15*time.Second)
 }
 
 // oauth2Credentials holds the client credentials minted for an OAuth2
@@ -171,9 +172,9 @@ func TestE2E_AgentAuth_OAuth2(t *testing.T) {
 	defer cancel()
 
 	client := authTestClient()
-	tenantID := getEnvOrDefault("QUICBAAS_TEST_TENANT_ID", "default")
+	tenantID, registrar := appRegistrar(t)
 
-	creds := registerOAuth2App(ctx, t, appRegistrarClient(t), tenantID)
+	creds := registerOAuth2App(ctx, t, registrar, tenantID)
 	accessToken := mintClientCredentialsToken(ctx, t, client, creds)
 
 	// Use the minted token against a protected orchestrator endpoint. The
@@ -238,11 +239,11 @@ func TestE2E_AgentAuth_ForbiddenDenied(t *testing.T) {
 	defer cancel()
 
 	client := authTestClient()
-	tenantID := getEnvOrDefault("QUICBAAS_TEST_TENANT_ID", "default")
+	tenantID, registrar := appRegistrar(t)
 
 	// Obtain a valid-but-unprivileged credential: a client_credentials token
 	// for an app with no RBAC roles.
-	creds := registerOAuth2App(ctx, t, appRegistrarClient(t), tenantID)
+	creds := registerOAuth2App(ctx, t, registrar, tenantID)
 	accessToken := mintClientCredentialsToken(ctx, t, client, creds)
 
 	// A protected, privileged orchestrator endpoint. spawn is a write action on

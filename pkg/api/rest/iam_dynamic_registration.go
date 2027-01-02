@@ -712,10 +712,10 @@ func (h *IAMHandler) UpdateDynamicClient(w http.ResponseWriter, r *http.Request)
 	// Update the application, scoped to the tenant that owns it, as the
 	// client's own update. A client registered with a certificate holds no
 	// secret: its own switch to a method that needs one would lock it out.
-	// UpdateAppByClient refuses it on the record its guarded write replaces,
-	// so a method changed meanwhile is the one decided on; an administrator
-	// can change the method and then rotate the secret.
-	app, err := appManager.UpdateAppByClient(ctx, current.TenantID, clientID, opts)
+	// UpdateRegisteredClient refuses it on the record its guarded write
+	// replaces, so a method changed meanwhile is the one decided on; an
+	// administrator can change the method and then rotate the secret.
+	app, err := appManager.UpdateRegisteredClient(ctx, current.TenantID, clientID, opts)
 	if err != nil {
 		respondDCRAppError(w, err)
 		return

@@ -65,7 +65,14 @@ var securityOfficerLive = securityOfficerSteps{
 		bearer, _, err := authPIV(ctx, baseURL, pivCertPath(), pivKeyPath(), pivCAFile())
 		return bearer, err
 	},
-	enrollUser: enrollTenantPIVUser,
+	enrollUser: enrollPIVUserWithRole,
+}
+
+// enrollPIVUserWithRole creates a PIV user in tenantID holding roleID and no
+// other role, with adminBearer as the bearer, and activates it. It takes its
+// arguments in the order of securityOfficerSteps.enrollUser.
+func enrollPIVUserWithRole(ctx context.Context, baseURL, tenantID, principal, roleID, adminBearer string) (userID string, certPEM, keyPEM []byte, err error) {
+	return enrollTenantPIVUser(ctx, baseURL, tenantID, principal, adminBearer, roleID)
 }
 
 // securityOfficerAuth memoises the Security Officer of each cluster.

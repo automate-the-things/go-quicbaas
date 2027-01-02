@@ -402,6 +402,37 @@ const (
 	ServicesControl qrdbsdk.Permission = "services:control"
 )
 
+// In-tenant IAM permissions with no qrdb resource. pkg/authzmap, the one
+// table REST routes and gRPC methods both read, names these for registered
+// applications, IAM policies and federation identity providers. Each acts
+// inside the caller's own tenant, so each is self-scoped and granted by
+// default to the tenant administrator role only. The IAM policies take the
+// family iam_policies: policies is the family of a tenant's signed policy
+// documents (PolicyDocumentsRead, PolicyDocumentsWrite), and one string must
+// not grant both.
+const (
+	AppsCreate qrdbsdk.Permission = "apps:create"
+	AppsRead   qrdbsdk.Permission = "apps:read"
+	AppsList   qrdbsdk.Permission = "apps:list"
+	AppsUpdate qrdbsdk.Permission = "apps:update"
+	AppsDelete qrdbsdk.Permission = "apps:delete"
+
+	IAMPoliciesCreate qrdbsdk.Permission = "iam_policies:create"
+	IAMPoliciesRead   qrdbsdk.Permission = "iam_policies:read"
+	IAMPoliciesList   qrdbsdk.Permission = "iam_policies:list"
+	IAMPoliciesUpdate qrdbsdk.Permission = "iam_policies:update"
+	IAMPoliciesDelete qrdbsdk.Permission = "iam_policies:delete"
+	// IAMPoliciesTest covers testing, validating and simulating a policy and
+	// computing effective permissions; it changes nothing.
+	IAMPoliciesTest qrdbsdk.Permission = "iam_policies:test"
+
+	IdentityProvidersCreate qrdbsdk.Permission = "identity_providers:create"
+	IdentityProvidersRead   qrdbsdk.Permission = "identity_providers:read"
+	IdentityProvidersList   qrdbsdk.Permission = "identity_providers:list"
+	IdentityProvidersUpdate qrdbsdk.Permission = "identity_providers:update"
+	IdentityProvidersDelete qrdbsdk.Permission = "identity_providers:delete"
+)
+
 // Volume service permissions (#4335), one per verb, over the volumes of the
 // caller's tenant.
 const (
@@ -914,6 +945,26 @@ var contributions = []contribution{
 	// administrative and Admin's alone among the built-ins, like
 	// placement:manage. It touches no key material or module governance.
 	{permission: PlacementConsent, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+
+	// In-tenant IAM (pkg/authzmap): self-scoped, tenant administrator only,
+	// the duty of qrdb's users:* and roles:* (no part of the Security
+	// Officer's duties).
+	{permission: AppsCreate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AppsRead, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AppsList, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AppsUpdate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: AppsDelete, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IAMPoliciesCreate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IAMPoliciesRead, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IAMPoliciesList, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IAMPoliciesUpdate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IAMPoliciesDelete, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IAMPoliciesTest, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IdentityProvidersCreate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IdentityProvidersRead, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IdentityProvidersList, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IdentityProvidersUpdate, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
+	{permission: IdentityProvidersDelete, roles: []string{qrdbsdk.PermissionRoleAdmin}, duty: dutyOutsideSecurityOfficer, scope: scopeSelf},
 	// Enabling federated account linking lets an external identity attach
 	// to an existing local account, so it is Admin's alone, like
 	// placement:manage. It touches no key material or module governance.

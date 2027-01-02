@@ -45,10 +45,6 @@ func TestIAMGDPRConsentLifecycle(t *testing.T) {
 
 		// Step 1: Grant marketing consent
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "marketing", "1.0")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, grantCmd) {
-			return
-		}
 		runner.RunAndAssert(grantCmd)
 
 		// Step 2: Get consent and verify it is active
@@ -98,10 +94,6 @@ func TestIAMGDPRConsentGrant(t *testing.T) {
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-grant-user")
 
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "marketing", "1.0")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, grantCmd) {
-			return
-		}
 		runner.RunAndAssert(grantCmd)
 	})
 }
@@ -120,10 +112,6 @@ func TestIAMGDPRConsentGrantJSON(t *testing.T) {
 
 		// Grant consent
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "analytics", "2.0")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, grantCmd) {
-			return
-		}
 		runner.RunAndAssert(grantCmd)
 
 		// Get consent with JSON output
@@ -166,10 +154,6 @@ func TestIAMGDPRConsentGet(t *testing.T) {
 
 		// Grant consent for personalization
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "personalization", "1.0")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, grantCmd) {
-			return
-		}
 		runner.RunAndAssert(grantCmd)
 
 		// Get consent and verify purpose and active status
@@ -202,10 +186,6 @@ func TestIAMGDPRConsentWithdraw(t *testing.T) {
 
 		// Grant consent
 		grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "data_processing", "1.0")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, grantCmd) {
-			return
-		}
 		runner.RunAndAssert(grantCmd)
 
 		// Withdraw consent
@@ -239,10 +219,6 @@ func TestIAMGDPRConsentList(t *testing.T) {
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-list-user")
 
 		// Grant multiple purposes
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, IAMGDPRConsentGrantCommand(tenantID, userID, "marketing", "1.0")) {
-			return
-		}
 		purposes := []string{"marketing", "analytics", "functional"}
 		for _, purpose := range purposes {
 			grantCmd := IAMGDPRConsentGrantCommand(tenantID, userID, purpose, "1.0")
@@ -309,10 +285,6 @@ func TestIAMGDPRConsentMultiplePurposes(t *testing.T) {
 
 		// Grant marketing consent
 		marketingCmd := IAMGDPRConsentGrantCommand(tenantID, userID, "marketing", "1.0")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, marketingCmd) {
-			return
-		}
 		runner.RunAndAssert(marketingCmd)
 
 		// Grant analytics consent
@@ -365,6 +337,11 @@ func TestIAMGDPRExportRequest(t *testing.T) {
 		exportCmd := IAMGDPRExportRequestCommand(tenantID, userID, "json")
 		expectDataOutRefusedToSystemAdmin(t, runner, exportCmd)
 
+		// gRPC, the Unix socket and MCP map no permission for an export
+		// request, so they refuse the tenant admin too.
+		if expectDataOutUnmappedToTenantAdmin(t, runner, exportCmd) {
+			return
+		}
 		stdout, stderr, ran, err := runDataOutAsTenantAdminOnREST(runner, exportCmd)
 		if ran && !runner.IsSkipped(exportCmd) {
 			require.NoError(t, err, "[%s] the tenant admin requests another user's export: stdout=%s stderr=%s",
@@ -392,9 +369,13 @@ func TestIAMGDPRExportRequestCSV(t *testing.T) {
 		userID := createTenantUserID(t, runner, tenantID, "gdpr-csv-user")
 
 		exportCmd := IAMGDPRExportRequestCommand(tenantID, userID, "csv")
+		// A data export request accepts JSON only, so a CSV request is refused as invalid input.
 		exportCmd.ExpectSuccess = false
 		expectDataOutRefusedToSystemAdmin(t, runner, exportCmd)
 
+		if expectDataOutUnmappedToTenantAdmin(t, runner, exportCmd) {
+			return
+		}
 		stdout, stderr, ran, err := runDataOutAsTenantAdminOnREST(runner, exportCmd)
 		if ran && !runner.IsSkipped(exportCmd) {
 			require.Error(t, err, "[%s] a CSV export is refused for its format: stdout=%s stderr=%s",
@@ -403,6 +384,10 @@ func TestIAMGDPRExportRequestCSV(t *testing.T) {
 				"the tenant admin passes the grant, so the refusal is the format's, not the caller's")
 			assert.Contains(t, stdout+stderr, `unsupported data export format "csv"`,
 				"[%s] the refusal names the unsupported format", runner.transport)
+			assert.Contains(t, stderr, "INVALID_INPUT",
+				"the CSV export refusal should be INVALID_INPUT: %s", stderr)
+			assert.Contains(t, stderr, "only json is supported",
+				"the CSV export refusal should name the supported format: %s", stderr)
 		}
 	})
 }
@@ -509,10 +494,6 @@ func TestIAMGDPRDeletionRequest(t *testing.T) {
 
 		// Request deletion
 		deleteCmd := IAMGDPRDeletionRequestCommand(tenantID, userID, "user-requested-erasure")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, deleteCmd) {
-			return
-		}
 		stdout, _, err := runner.Run(deleteCmd)
 		if !runner.IsSkipped(deleteCmd) {
 			require.NoError(t, err, "deletion request should succeed")
@@ -553,10 +534,6 @@ func TestIAMGDPRDeletionRequestCustomGracePeriod(t *testing.T) {
 			Timeout:        10 * time.Second,
 			SkipTransports: iamTransportsToSkip,
 		}
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, graceCmd) {
-			return
-		}
 		stdout, _, err := runner.Run(graceCmd)
 		if !runner.IsSkipped(graceCmd) {
 			require.NoError(t, err, "deletion request with grace period should succeed")
@@ -581,10 +558,6 @@ func TestIAMGDPRDeletionCancel(t *testing.T) {
 
 		// Request deletion
 		deleteCmd := IAMGDPRDeletionRequestCommand(tenantID, userID, "testing-cancellation")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, deleteCmd) {
-			return
-		}
 		stdout, _, err := runner.Run(deleteCmd)
 		if runner.IsSkipped(deleteCmd) {
 			return
@@ -598,9 +571,9 @@ func TestIAMGDPRDeletionCancel(t *testing.T) {
 
 		// Cancel the deletion
 		cancelCmd := IAMGDPRDeletionCancelCommand(tenantID, userID, deletionID)
-		stdout, _, err = runner.Run(cancelCmd)
+		stdout, stderr, err := runner.Run(cancelCmd)
 		if !runner.IsSkipped(cancelCmd) {
-			require.NoError(t, err, "deletion cancellation should succeed")
+			require.NoError(t, err, "deletion cancellation should succeed: stdout=%s stderr=%s", stdout, stderr)
 			assert.Contains(t, stdout, deletionID,
 				"cancellation output should contain the deletion ID")
 		}
@@ -622,10 +595,6 @@ func TestIAMGDPRDeletionStatus(t *testing.T) {
 
 		// Request deletion
 		deleteCmd := IAMGDPRDeletionRequestCommand(tenantID, userID, "status-check-test")
-		// Tenants are isolated: the system admin may not act for this test tenant.
-		if expectCrossTenantRefusal(t, runner, deleteCmd) {
-			return
-		}
 		stdout, _, err := runner.Run(deleteCmd)
 		if runner.IsSkipped(deleteCmd) {
 			return
@@ -639,9 +608,9 @@ func TestIAMGDPRDeletionStatus(t *testing.T) {
 
 		// Check deletion status
 		statusCmd := IAMGDPRDeletionStatusCommand(tenantID, userID, deletionID)
-		stdout, _, err = runner.Run(statusCmd)
+		stdout, stderr, err := runner.Run(statusCmd)
 		if !runner.IsSkipped(statusCmd) {
-			require.NoError(t, err, "deletion status check should succeed")
+			require.NoError(t, err, "deletion status check should succeed: stdout=%s stderr=%s", stdout, stderr)
 			assert.Contains(t, stdout, deletionID,
 				"deletion status should contain the deletion ID")
 			combined := strings.ToLower(stdout)

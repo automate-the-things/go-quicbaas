@@ -18,6 +18,8 @@ package iam_test
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -53,7 +55,7 @@ func TestAppRegistration(t *testing.T) {
 		}
 
 		var app iam.Application
-		err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app)
+		err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app)
 		require.NoError(t, err)
 
 		assert.NotEmpty(t, app.ClientID)
@@ -70,7 +72,7 @@ func TestAppRegistration(t *testing.T) {
 		var resp struct {
 			Apps []iam.Application `json:"apps"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
 		require.NoError(t, err)
 
 		assert.NotEmpty(t, resp.Apps)
@@ -89,14 +91,14 @@ func TestAppRegistration(t *testing.T) {
 		var resp struct {
 			Apps []iam.Application `json:"apps"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Apps)
 
 		clientID := resp.Apps[0].ClientID
 
 		var app iam.Application
-		err = cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID), &app)
+		err = cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID), &app)
 		require.NoError(t, err)
 
 		assert.Equal(t, clientID, app.ClientID)
@@ -108,7 +110,7 @@ func TestAppRegistration(t *testing.T) {
 		var resp struct {
 			Apps []iam.Application `json:"apps"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Apps)
 
@@ -124,7 +126,7 @@ func TestAppRegistration(t *testing.T) {
 		}
 
 		var updated iam.Application
-		err = cluster.putJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID), updateReq, &updated)
+		err = cluster.inTenant(t, tenantID).putJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID), updateReq, &updated)
 		require.NoError(t, err)
 
 		assert.Equal(t, "Updated Application Name", updated.Name)
@@ -136,27 +138,28 @@ func TestAppRegistration(t *testing.T) {
 		var resp struct {
 			Apps []iam.Application `json:"apps"`
 		}
-		err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
+		err := cluster.inTenant(t, tenantID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), &resp)
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Apps)
 
 		clientID := resp.Apps[0].ClientID
 
-		err = cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID))
+		err = cluster.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID))
 		require.NoError(t, err)
 
 		// Verify deletion - use expectNotFound which handles eventual consistency
-		err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID))
+		err = cluster.inTenant(t, tenantID).getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID))
 		assert.NoError(t, err, "Deleted app should not be found")
 	})
 }
 
-// TestAppSecretRotation tests rotating application client secrets.
+// TestAppSecretRotation tests rotating application client secrets. Rotation
+// takes tenants:update: a tenant's administrator rotates the secret of its own
+// tenant's app, and the system admin is refused in another tenant and rotates
+// the secret of an app in the system tenant.
 func TestAppSecretRotation(t *testing.T) {
 	base := setupTestCluster(t)
 	defer base.Close()
-	// The test creates its own tenant as the system admin and works inside it,
-	// so the app calls go as the system admin acting in the URL's tenant.
 	cluster := base.asSystemAdmin()
 
 	tenantID := sharedTenantForTests(t, cluster, "app")
@@ -169,14 +172,42 @@ func TestAppSecretRotation(t *testing.T) {
 		"grant_types":   []string{"client_credentials"},
 	}
 
+	tenantAdmin := cluster.inTenant(t, tenantID)
+	var tenantApp iam.Application
+	require.NoError(t, tenantAdmin.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &tenantApp))
+
+	tenantRotate := fmt.Sprintf("/api/v1/tenants/%s/apps/%s/rotate-secret", tenantID, tenantApp.ClientID)
+
+	// The tenant administrator holds tenants:update in its own tenant and
+	// rotates the secret of the tenant's app.
+	var tenantRotated iam.Application
+	require.NoError(t, tenantAdmin.postJSON(tenantRotate, nil, &tenantRotated),
+		"a tenant administrator rotates the secret of its tenant's app")
+	assert.NotEmpty(t, tenantRotated.ClientSecret)
+	assert.NotEqual(t, tenantApp.ClientSecret, tenantRotated.ClientSecret,
+		"the rotation must issue a new secret")
+
+	// The system admin naming that tenant is refused: a system principal does
+	// not act in another tenant.
+	resp, err := cluster.doHTTPRequest(http.MethodPost, tenantRotate, nil)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusForbidden, resp.StatusCode,
+		"the system admin naming another tenant must be refused rotate-secret: %s", respBody)
+
+	// The system admin rotates the secret of an app in the system tenant
+	systemApps := fmt.Sprintf("/api/v1/tenants/%s/apps", iam.SystemTenantID)
 	var app iam.Application
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
+	require.NoError(t, cluster.postJSON(systemApps, appReq, &app))
+	defer func() {
+		assert.NoError(t, cluster.deleteJSON(systemApps+"/"+app.ClientID), "delete the system tenant's app")
+	}()
 	originalSecret := app.ClientSecret
 
-	// Rotate secret
 	var rotated iam.Application
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s/rotate-secret", tenantID, app.ClientID), nil, &rotated)
-	require.NoError(t, err)
+	require.NoError(t, cluster.postJSON(systemApps+"/"+app.ClientID+"/rotate-secret", nil, &rotated))
 
 	// New secret should be different
 	assert.NotEqual(t, originalSecret, rotated.ClientSecret)
@@ -203,7 +234,7 @@ func TestAppClientValidation(t *testing.T) {
 	}
 
 	var app iam.Application
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
+	require.NoError(t, cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
 
 	// Test validation scenarios
 	tests := []struct {
@@ -326,7 +357,7 @@ func TestAppRedirectURIValidation(t *testing.T) {
 			}
 
 			var app iam.Application
-			err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app)
+			err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app)
 
 			if tt.expectError {
 				assert.Error(t, err, "Invalid redirect URI should be rejected")
@@ -334,7 +365,7 @@ func TestAppRedirectURIValidation(t *testing.T) {
 				assert.NoError(t, err, "Valid redirect URI should be accepted")
 				if err == nil {
 					// Clean up
-					cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
+					cluster.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
 				}
 			}
 		})
@@ -400,7 +431,7 @@ func TestAppGrantTypes(t *testing.T) {
 			}
 
 			var app iam.Application
-			err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app)
+			err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app)
 
 			if tt.valid {
 				assert.NoError(t, err)
@@ -413,7 +444,7 @@ func TestAppGrantTypes(t *testing.T) {
 					} else {
 						assert.Equal(t, tt.grantTypes, app.GrantTypes)
 					}
-					cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
+					cluster.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, app.ClientID))
 				}
 			} else {
 				assert.Error(t, err)
@@ -442,7 +473,7 @@ func TestAppResourcePrefix(t *testing.T) {
 	}
 
 	var app iam.Application
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
+	require.NoError(t, cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
 
 	assert.Equal(t, "app/data", app.ResourcePrefix)
 }
@@ -466,16 +497,16 @@ func TestAppDeletion(t *testing.T) {
 	}
 
 	var app iam.Application
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
+	require.NoError(t, cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenantID), appReq, &app))
 
 	clientID := app.ClientID
 
 	// Delete application
-	err := cluster.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID))
+	err := cluster.inTenant(t, tenantID).deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID))
 	require.NoError(t, err)
 
 	// Verify cannot get deleted app - use expectNotFound which handles eventual consistency
-	err = cluster.getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID))
+	err = cluster.inTenant(t, tenantID).getJSONExpectNotFound(fmt.Sprintf("/api/v1/tenants/%s/apps/%s", tenantID, clientID))
 	assert.NoError(t, err, "Deleted app should not be retrievable")
 }
 
@@ -509,13 +540,13 @@ func TestAppTenantIsolation(t *testing.T) {
 	}
 
 	var app1 iam.Application
-	require.NoError(t, cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenant1ID), appReq, &app1))
+	require.NoError(t, cluster.inTenant(t, tenant1ID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenant1ID), appReq, &app1))
 
 	// Verify app is NOT in tenant 2
 	var tenant2Resp struct {
 		Apps []iam.Application `json:"apps"`
 	}
-	err := cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenant2ID), &tenant2Resp)
+	err := cluster.inTenant(t, tenant2ID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenant2ID), &tenant2Resp)
 	require.NoError(t, err)
 
 	for _, app := range tenant2Resp.Apps {
@@ -526,7 +557,7 @@ func TestAppTenantIsolation(t *testing.T) {
 	var tenant1Resp struct {
 		Apps []iam.Application `json:"apps"`
 	}
-	err = cluster.getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenant1ID), &tenant1Resp)
+	err = cluster.inTenant(t, tenant1ID).getJSON(fmt.Sprintf("/api/v1/tenants/%s/apps", tenant1ID), &tenant1Resp)
 	require.NoError(t, err)
 
 	found := false

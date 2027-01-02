@@ -875,7 +875,7 @@ type testMockIAMClient struct {
 	// MFA methods
 	GetMFAStatusFunc          func(ctx context.Context, tenantID, userID string) (*cli.MFAStatus, error)
 	BeginMFAEnrollmentFunc    func(ctx context.Context, tenantID, userID, method string) (*cli.MFAEnrollment, error)
-	CompleteMFAEnrollmentFunc func(ctx context.Context, enrollmentID, code string) error
+	CompleteMFAEnrollmentFunc func(ctx context.Context, tenantID, userID, enrollmentID, code string) error
 	DisableMFAFunc            func(ctx context.Context, tenantID, userID string) error
 	GetBackupCodeStatusFunc   func(ctx context.Context, tenantID, userID string) (*cli.BackupCodeStatus, error)
 	GenerateBackupCodesFunc   func(ctx context.Context, tenantID, userID string) ([]string, error)
@@ -973,9 +973,9 @@ func (m *testMockIAMClient) BeginMFAEnrollment(ctx context.Context, tenantID, us
 	return &cli.MFAEnrollment{EnrollmentID: "enroll_001", Secret: "JBSWY3DPEHPK3PXP", ProvisioningURI: "otpauth://totp/QuicBaaS:user@example.com?secret=JBSWY3DPEHPK3PXP"}, nil
 }
 
-func (m *testMockIAMClient) CompleteMFAEnrollment(ctx context.Context, enrollmentID, code string) error {
+func (m *testMockIAMClient) CompleteMFAEnrollment(ctx context.Context, tenantID, userID, enrollmentID, code string) error {
 	if m.CompleteMFAEnrollmentFunc != nil {
-		return m.CompleteMFAEnrollmentFunc(ctx, enrollmentID, code)
+		return m.CompleteMFAEnrollmentFunc(ctx, tenantID, userID, enrollmentID, code)
 	}
 	return nil
 }

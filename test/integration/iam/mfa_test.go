@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -68,7 +69,7 @@ func setupUserForMFATests(t *testing.T, cluster *testCluster) (string, string) {
 	var user struct {
 		ID string `json:"id"`
 	}
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
+	err := cluster.inTenant(t, tenantID).postJSON(fmt.Sprintf("/api/v1/tenants/%s/users", tenantID), createUserReq, &user)
 	require.NoError(t, err)
 
 	return tenantID, user.ID
@@ -116,15 +117,23 @@ func TestMFAEnrollmentBegin(t *testing.T) {
 	// The system admin creates the test's tenant and acts in it by the tenant lift.
 	cluster := base.asSystemAdmin()
 
-	tenantID, userID := setupUserForMFATests(t, cluster)
+	tenantID := sharedMFATenantID(t, cluster)
 	defer cleanupMFATests(cluster, tenantID)
+
+	// An administrator may not enroll another account's MFA: the user, an
+	// administrator of the tenant, enrolls its own. Status reads stay with the
+	// tenant admin.
+	user := enrollPIVUser(t, cluster.asResolver(t, tenantID), tenantID, "mfa-begin-"+generateUniqueUsername(),
+		builtInRoleID(t, tenantID, qrdbsdk.RoleNameAdmin))
+	self := pivUserView(t, cluster, user)
+	userID := user.id
 
 	enrollReq := map[string]interface{}{
 		"method": "totp",
 	}
 
 	var enrollment MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
+	err := self.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
 	require.NoError(t, err, "Should begin enrollment")
 
 	assert.NotEmpty(t, enrollment.EnrollmentID, "EnrollmentID should not be empty")
@@ -140,8 +149,16 @@ func TestMFAEnrollmentCancel(t *testing.T) {
 	// The system admin creates the test's tenant and acts in it by the tenant lift.
 	cluster := base.asSystemAdmin()
 
-	tenantID, userID := setupUserForMFATests(t, cluster)
+	tenantID := sharedMFATenantID(t, cluster)
 	defer cleanupMFATests(cluster, tenantID)
+
+	// An administrator may not enroll another account's MFA: the user, an
+	// administrator of the tenant, enrolls its own. Status reads stay with the
+	// tenant admin.
+	user := enrollPIVUser(t, cluster.asResolver(t, tenantID), tenantID, "mfa-cancel-"+generateUniqueUsername(),
+		builtInRoleID(t, tenantID, qrdbsdk.RoleNameAdmin))
+	self := pivUserView(t, cluster, user)
+	userID := user.id
 
 	// Start enrollment
 	enrollReq := map[string]interface{}{
@@ -149,14 +166,15 @@ func TestMFAEnrollmentCancel(t *testing.T) {
 	}
 
 	var enrollment MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
+	err := self.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
 	require.NoError(t, err)
 
-	// The system principal is refused the tenant's data; the tenant admin acts on it.
+	// The system principal is refused the tenant's data; the tenant admin
+	// reads the status.
 	admin := base.asTenantAdmin(t, tenantID)
 
-	// Cancel enrollment
-	err = admin.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll/%s", tenantID, userID, enrollment.EnrollmentID))
+	// Cancel enrollment, as the user itself
+	err = self.deleteJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll/%s", tenantID, userID, enrollment.EnrollmentID))
 	require.NoError(t, err, "Should cancel enrollment")
 
 	// Verify still not enrolled
@@ -219,15 +237,22 @@ func TestMFAInvalidMethod(t *testing.T) {
 	// The system admin creates the test's tenant and acts in it by the tenant lift.
 	cluster := base.asSystemAdmin()
 
-	tenantID, userID := setupUserForMFATests(t, cluster)
+	tenantID := sharedMFATenantID(t, cluster)
 	defer cleanupMFATests(cluster, tenantID)
+
+	// An administrator may not enroll another account's MFA: the user, an
+	// administrator of the tenant, enrolls its own.
+	user := enrollPIVUser(t, cluster.asResolver(t, tenantID), tenantID, "mfa-invalid-"+generateUniqueUsername(),
+		builtInRoleID(t, tenantID, qrdbsdk.RoleNameAdmin))
+	self := pivUserView(t, cluster, user)
+	userID := user.id
 
 	enrollReq := map[string]interface{}{
 		"method": "invalid-method",
 	}
 
 	var enrollment MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
+	err := self.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment)
 	require.Error(t, err, "An unknown MFA method should be refused")
 
 	// The message tells this refusal from a 403 for a missing permission.
@@ -265,8 +290,16 @@ func TestMFAEnrollmentMultipleAttempts(t *testing.T) {
 	// The system admin creates the test's tenant and acts in it by the tenant lift.
 	cluster := base.asSystemAdmin()
 
-	tenantID, userID := setupUserForMFATests(t, cluster)
+	tenantID := sharedMFATenantID(t, cluster)
 	defer cleanupMFATests(cluster, tenantID)
+
+	// An administrator may not enroll another account's MFA: the user, an
+	// administrator of the tenant, enrolls its own. Status reads stay with the
+	// tenant admin.
+	user := enrollPIVUser(t, cluster.asResolver(t, tenantID), tenantID, "mfa-multi-"+generateUniqueUsername(),
+		builtInRoleID(t, tenantID, qrdbsdk.RoleNameAdmin))
+	self := pivUserView(t, cluster, user)
+	userID := user.id
 
 	enrollReq := map[string]interface{}{
 		"method": "totp",
@@ -274,12 +307,12 @@ func TestMFAEnrollmentMultipleAttempts(t *testing.T) {
 
 	// Start first enrollment
 	var enrollment1 MFAEnrollmentResponse
-	err := cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment1)
+	err := self.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment1)
 	require.NoError(t, err)
 
 	// The second enrollment replaces the first
 	var enrollment2 MFAEnrollmentResponse
-	err = cluster.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment2)
+	err = self.postJSON(fmt.Sprintf("/api/v1/tenants/%s/users/%s/mfa/enroll", tenantID, userID), enrollReq, &enrollment2)
 	require.NoError(t, err, "Should begin a second enrollment")
 
 	assert.NotEmpty(t, enrollment2.EnrollmentID, "EnrollmentID should not be empty")

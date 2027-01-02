@@ -190,7 +190,7 @@ func handleIAMTenantGet(ctx context.Context, svc service.QuicBaaS, req interface
 		return nil, NewInvalidRequestTypeError("quicbaas.IAM.Tenant", "Get",
 			"struct with TenantID field", typeNameOf(req))
 	}
-	if _, _, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, id); err != nil {
+	if _, _, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, id, tenantctx.TenantRecord, nil); err != nil {
 		return nil, err
 	}
 	t, err := mgr.GetTenant(ctx, id)
@@ -230,7 +230,7 @@ func handleIAMTenantUpdate(ctx context.Context, svc service.QuicBaaS, req interf
 	if err := iam.CheckTenantFieldsStored(sdkReq.Description != "", len(sdkReq.Metadata) > 0, sdkReq.Status != nil); err != nil {
 		return nil, err
 	}
-	if _, _, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, tenantID); err != nil {
+	if _, _, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, tenantID, tenantctx.TenantRecord, nil); err != nil {
 		return nil, err
 	}
 	values, err := tenantsettings.Parse(sdkReq.DisplayName, sdkReq.Settings)
@@ -255,7 +255,7 @@ const embeddedTenantOp = "embedded.iam.tenant"
 // names only its own tenant. A system caller names any tenant, or none: the
 // tenant manager then generates the ID.
 func newTenantID(ctx context.Context, requested string) (string, error) {
-	_, target, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, requested)
+	_, target, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, requested, tenantctx.TenantCreate, nil)
 	if err != nil {
 		return "", err
 	}
@@ -325,7 +325,7 @@ func handleIAMTenantDelete(ctx context.Context, svc service.QuicBaaS, req interf
 		return nil, NewInvalidRequestTypeError("quicbaas.IAM.Tenant", "Delete",
 			"struct with TenantID field", typeNameOf(req))
 	}
-	if _, _, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, id); err != nil {
+	if _, _, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, id, tenantctx.Delete, nil); err != nil {
 		return nil, err
 	}
 	if err := mgr.DeleteTenant(ctx, id); err != nil {
@@ -338,8 +338,9 @@ func handleIAMTenantDelete(ctx context.Context, svc service.QuicBaaS, req interf
 // visibleTenants returns the tenants the caller may list: a system caller lists
 // every tenant, a tenant caller its own. The caller's tenant is resolved before
 // the page is cut, so a page never counts a tenant the caller cannot see.
+// It names no tenant, so the reach is never asked: Other, the most restrictive.
 func visibleTenants(ctx context.Context, mgr iam.TenantManager, pageSize int) ([]*iam.Tenant, error) {
-	_, target, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, "")
+	_, target, err := tenantctx.AdminTarget(ctx, embeddedTenantOp, "", tenantctx.Other, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1519,7 +1520,7 @@ func handleIAMAppUpdate(ctx context.Context, svc service.QuicBaaS, req interface
 	if err != nil {
 		return nil, err
 	}
-	a, err := mgr.UpdateAppInTenant(ctx, tenantID, clientID, opts)
+	a, err := mgr.UpdateAppEmbedded(ctx, tenantID, clientID, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1557,7 +1558,7 @@ func handleIAMAppRotateSecret(ctx context.Context, svc service.QuicBaaS, req int
 	if err != nil {
 		return nil, err
 	}
-	a, err := mgr.RotateSecretInTenant(ctx, tenantID, clientID)
+	a, err := mgr.RotateSecretEmbedded(ctx, tenantID, clientID)
 	if err != nil {
 		return nil, err
 	}

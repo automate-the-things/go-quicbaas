@@ -270,11 +270,12 @@ func TestDuplicateUserIsAConflict(t *testing.T) {
 	tenantID := sharedTenantForTests(t, cluster, "identity")
 	defer deleteTenantUnlessShared(cluster, tenantID)
 	admin := base.asTenantAdmin(t, tenantID)
+	member := cluster.inTenant(t, tenantID)
 	usersPath := fmt.Sprintf("/api/v1/tenants/%s/users", tenantID)
 
 	username, email := uniqueLoginNames("dup")
 	var first uniquenessUser
-	require.NoError(t, requestJSON(cluster, http.MethodPost, usersPath, map[string]interface{}{
+	require.NoError(t, requestJSON(member, http.MethodPost, usersPath, map[string]interface{}{
 		"email":    email,
 		"username": username,
 		"roles":    fixtureRoles(tenantID),
@@ -296,7 +297,7 @@ func TestDuplicateUserIsAConflict(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			status, summary := postStatus(cluster, usersPath, map[string]interface{}{
+			status, summary := postStatus(member, usersPath, map[string]interface{}{
 				"email":    tc.email,
 				"username": tc.username,
 				"roles":    fixtureRoles(tenantID),
@@ -334,6 +335,7 @@ func TestPIVCertificateNamingAnotherUser(t *testing.T) {
 	tenantID := sharedTenantForTests(t, cluster, "identity")
 	defer deleteTenantUnlessShared(cluster, tenantID)
 	admin := base.asTenantAdmin(t, tenantID)
+	member := cluster.inTenant(t, tenantID)
 	usersPath := fmt.Sprintf("/api/v1/tenants/%s/users", tenantID)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -344,7 +346,7 @@ func TestPIVCertificateNamingAnotherUser(t *testing.T) {
 	createPIVUser := func(username, email string) uniquenessUser {
 		t.Helper()
 		var user uniquenessUser
-		require.NoError(t, requestJSON(cluster, http.MethodPost, usersPath, map[string]interface{}{
+		require.NoError(t, requestJSON(member, http.MethodPost, usersPath, map[string]interface{}{
 			"email":        email,
 			"username":     username,
 			"name":         "PIV Name Test " + username,

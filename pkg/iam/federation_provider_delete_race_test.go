@@ -59,6 +59,7 @@ func newDeleteRaceManager(t *testing.T, providers ProviderStorage, links Federat
 		WithFederationIdentityStore(users),
 		WithFederationAuditLogger(newFederationTestAuditLogger()),
 		WithFederationLinkTargetGuard(accountLinkGuard{mfa: NewMemoryMFAStorage(), lister: stubLinkLister{}}),
+		WithFederationHTTPClient(loopbackIdPTestClient()),
 	)
 	require.NoError(t, err)
 	return manager

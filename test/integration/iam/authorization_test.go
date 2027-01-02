@@ -35,13 +35,8 @@ const rolesCreateRefusal = "cannot create on roles"
 // go-qrdb gives roles:create to that role and not to the Admin role, so every
 // network transport must refuse the tenant admin. A success there is a fault.
 //
-// The refusals differ because the transports ask for different permissions:
-//
-//   - REST and QUIC share one route, which takes tenants:create. Only the
-//     system tenant may use that grant, so a tenant's admin is refused as a
-//     caller from outside the system tenant.
-//   - gRPC, the Unix socket and MCP take roles:create, which the admin does
-//     not hold.
+// Every network transport asks for roles:create, which the tenant's admin does
+// not hold, so the refusal is the same on all of them.
 //
 // Embedded is not an authorization boundary: the CLI starts a fresh node in
 // its own process for each command, with no other tenant and no signed-in
@@ -63,11 +58,7 @@ func TestAuthzRoleReconcileAsTenantAdmin(t *testing.T) {
 
 	var rows []transportRow
 	for _, proto := range getAllProtocolConfigs() {
-		refusal := rolesCreateRefusal
-		if proto.name == getRESTProtocolConfig().name || proto.name == getQUICProtocolConfig().name {
-			refusal = crossScopeRefusal
-		}
-		rows = append(rows, transportRow{name: proto.name, address: proto.address, refusal: refusal})
+		rows = append(rows, transportRow{name: proto.name, address: proto.address, refusal: rolesCreateRefusal})
 	}
 	rows = append(rows,
 		transportRow{name: "mcp", address: helpers.GetMCPEndpoints()[0], refusal: rolesCreateRefusal},

@@ -36,7 +36,7 @@ var systemAdminOnlyPrincipal = systemRolePrincipal{
 	name:     systemAdminOnlyName,
 	user:     "sysadmin-" + randomFixtureSuffix(),
 	roleName: qrdbsdk.RoleNameAdmin,
-	steps:    securityOfficerSteps{systemBearer: AuthSystemAdminContext, enrollUser: enrollTenantPIVUser},
+	steps:    securityOfficerSteps{systemBearer: AuthSystemAdminContext, enrollUser: enrollPIVUserWithRole},
 }
 
 // systemAdminOnlyAuth memoises the system Admin-only principal of each

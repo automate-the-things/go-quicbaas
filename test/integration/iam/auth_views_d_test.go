@@ -20,7 +20,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"strings"
 )
 
 // rawDo sends req with tc's HTTP client and, when tc is a view with a
@@ -30,10 +29,6 @@ import (
 // is tc.client.Do.
 func (tc *testCluster) rawDo(req *http.Request) (*http.Response, error) {
 	bearer := tc.bearer
-	if tc.writeBearer != nil && (req.Method == http.MethodPost || req.Method == http.MethodPut) &&
-		!isTenantDataOut(req) {
-		bearer = tc.writeBearer
-	}
 	if bearer != nil {
 		ctx, cancel := context.WithTimeout(req.Context(), defaultTimeout)
 		defer cancel()
@@ -44,14 +39,6 @@ func (tc *testCluster) rawDo(req *http.Request) (*http.Response, error) {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	return tc.client.Do(req)
-}
-
-// isTenantDataOut reports whether req generates backup codes or requests a
-// data export: these are the tenant's own (go-quicbaas#2945), so the view's
-// tenant admin sends them and the system admin would be refused.
-func isTenantDataOut(req *http.Request) bool {
-	return req.Method == http.MethodPost &&
-		(strings.HasSuffix(req.URL.Path, "/gdpr/export") || strings.HasSuffix(req.URL.Path, "/mfa/backup-codes"))
 }
 
 // rawGet is http.Client.Get through rawDo.

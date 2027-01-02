@@ -324,7 +324,7 @@ quicbaas iam tenant update <tenant-id> --mfa-required
 quicbaas iam mfa enroll --tenant production --user alice --method totp
 
 # Complete enrollment with a code from the authenticator app
-quicbaas iam mfa verify <enrollment-id> --user alice --code 123456
+quicbaas iam mfa verify <enrollment-id> --tenant <tenant-id> --user alice --code 123456
 
 # Check MFA status
 quicbaas iam mfa status --tenant production --user alice
