@@ -9,6 +9,7 @@ import (
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement"
 	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler/placement/placementtest"
+	"github.com/jeremyhahn/go-quicbaas/pkg/serviceplane/callertest"
 )
 
 // nodeLauncher wraps the fixture's launcher and records the node each
@@ -110,7 +111,7 @@ func wantNotPlaced(t *testing.T, p *placement.Placer, tenant, workload string) {
 // engine for the instance's node with the manifest's placement request and
 // launches it on the node the engine names, which the record keeps.
 func TestDeploy_PlacesTheInstanceBeforeItsFirstLaunch(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	f, placer, nl := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-b", "b")
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
@@ -148,7 +149,7 @@ func TestDeploy_RefusedWhenTheEngineFindsNoNode(t *testing.T) {
 		"no node registered anywhere": func(*placement.Placer) {},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx := apiCtx()
+			ctx := callertest.APIContext()
 			f, placer, _ := placedFixture(t)
 			register(placer.Placer)
 
@@ -173,7 +174,7 @@ func TestDeploy_RefusedWhenTheEngineFindsNoNode(t *testing.T) {
 // TestDeploy_AGrantFailureReleasesThePlacement: a deploy that granted
 // nothing gives the instance's resources back to the node.
 func TestDeploy_AGrantFailureReleasesThePlacement(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	f, placer, _ := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	f.grants[GrantKinds[0]].fail = errors.New("issuer down")
@@ -189,7 +190,7 @@ func TestDeploy_AGrantFailureReleasesThePlacement(t *testing.T) {
 // committed but whose answer the plane never got is released with the
 // record, since the record named it before the engine made it.
 func TestDeploy_APlacementWhoseAnswerIsLostIsReleased(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	f, placer, _ := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	placer.mu.Lock()
@@ -207,7 +208,7 @@ func TestDeploy_APlacementWhoseAnswerIsLostIsReleased(t *testing.T) {
 // nothing and cannot release its placement keeps the record, halted and
 // marked for cleanup, so an undeploy releases the placement later.
 func TestDeploy_AFailedReleaseKeepsTheRecordForUndeploy(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	f, placer, _ := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	f.grants[GrantKinds[0]].fail = errors.New("issuer down")
@@ -236,7 +237,7 @@ func TestDeploy_AFailedReleaseKeepsTheRecordForUndeploy(t *testing.T) {
 // deployment of the name left is released and placed again with this
 // deployment's own request, not reused with the earlier one's resources.
 func TestDeploy_ALeftoverPlacementIsReplaced(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	f, placer, _ := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	req, err := validManifest().PlacementRequest("web-0.default")
@@ -264,7 +265,7 @@ func TestDeploy_ALeftoverPlacementIsReplaced(t *testing.T) {
 // earlier deployment of the name left on a draining node is released and
 // the instance placed on a node that takes it.
 func TestDeploy_AStalePlacementOnADrainedNodeIsReplaced(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	f, placer, nl := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-1", "a")
 	req, err := validManifest().PlacementRequest("web-0.default")
@@ -291,7 +292,7 @@ func TestDeploy_AStalePlacementOnADrainedNodeIsReplaced(t *testing.T) {
 // TestUndeploy_ReleasesThePlacement: undeploy gives the instance's node
 // resources back, and the name deploys again.
 func TestUndeploy_ReleasesThePlacement(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	f, placer, _ := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	if _, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest())); err != nil {
@@ -311,7 +312,7 @@ func TestUndeploy_ReleasesThePlacement(t *testing.T) {
 // fails leaves the record (so the name is not freed with the node's
 // resources still held), and a retried undeploy releases and removes it.
 func TestUndeploy_AFailedReleaseKeepsTheRecordForARetry(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	f, placer, _ := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	if _, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest())); err != nil {
@@ -341,7 +342,7 @@ func TestUndeploy_AFailedReleaseKeepsTheRecordForARetry(t *testing.T) {
 // checkpoint leaves the record naming the placement, and an undeploy
 // releases it without halting an instance that never launched.
 func TestUndeploy_ReleasesThePlacementOfAnInterruptedDeploy(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	f, placer, _ := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	placer.mu.Lock()
@@ -391,7 +392,7 @@ func (r *ownedRoller) DeleteOwned(context.Context, string, string) error { retur
 // records cannot be deleted keeps the record and its placement, and a
 // retried undeploy finishes both.
 func TestUndeploy_AFailedOwnedDeleteKeepsThePlacement(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	f, placer, _ := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	if _, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest())); err != nil {
@@ -418,7 +419,7 @@ func TestUndeploy_AFailedOwnedDeleteKeepsThePlacement(t *testing.T) {
 // TestUndeploy_APlacementWithoutAPlacerIsRefused: a record that holds a
 // placement is never removed by a plane that cannot release it.
 func TestUndeploy_APlacementWithoutAPlacerIsRefused(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	f, placer, _ := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	if _, err := f.plane.Deploy(ctx, "acme", f.sign(t, validManifest())); err != nil {
@@ -448,7 +449,7 @@ func TestDeploy_WithoutAPlacerTheLauncherChoosesTheNode(t *testing.T) {
 // leaves the service halted on the node the engine named, its placement
 // held; a resume launches it there, and an undeploy releases the placement.
 func TestDeploy_AFailedLaunchKeepsThePlacement(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	f, placer, nl := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	boom := errors.New("engine down")
@@ -487,7 +488,7 @@ func TestDeploy_AFailedLaunchKeepsThePlacement(t *testing.T) {
 // launches on the node the engine named for the service, and the engine
 // holds the one placement of the service's instance.
 func TestFillSlot_ASlotInstanceRunsOnThePlacedNode(t *testing.T) {
-	ctx := apiCtx()
+	ctx := callertest.APIContext()
 	f, placer, nl := placedFixture(t)
 	registerNode(t, placer.Placer, "acme", "n-a", "a")
 	registerNode(t, placer.Placer, "acme", "n-b", "b")
