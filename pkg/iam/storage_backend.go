@@ -1049,8 +1049,10 @@ func (s *BackendStorage) GetApp(ctx context.Context, clientID string) (*Applicat
 			data, err = s.get(ctx, appKey(tid, clientID))
 		}
 	}
+	legacy := false
 	if err != nil && dberrors.IsNotFound(err) {
 		data, err = s.get(ctx, legacyAppKey(clientID))
+		legacy = err == nil
 	}
 	if err != nil {
 		return nil, err
@@ -1060,8 +1062,26 @@ func (s *BackendStorage) GetApp(ctx context.Context, clientID string) (*Applicat
 	if err := json.Unmarshal(data, &app); err != nil {
 		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.get", Err: &appRecordCorruptError{ClientID: clientID, Cause: err}}
 	}
+	if !legacy || app.TenantID == "" {
+		return &app, nil
+	}
 
-	return &app, nil
+	// The scoped record is the only authority: the legacy copy only names
+	// the tenant, and may lag behind the scoped record or outlive it. Only a
+	// record of an older build, with no scoped copy at all, is the legacy
+	// copy itself; any other fault of the scoped read fails closed.
+	scoped, err := s.get(appTenantContext(ctx, app.TenantID), appKey(app.TenantID, clientID))
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return &app, nil
+		}
+		return nil, err
+	}
+	var current Application
+	if err := json.Unmarshal(scoped, &current); err != nil {
+		return nil, &dberrors.QBError{Code: dberrors.ErrInternal, Op: "iam.app.get", Err: &appRecordCorruptError{ClientID: clientID, Cause: err}}
+	}
+	return &current, nil
 }
 
 // GetAppByTenant retrieves an application by tenant and client ID. The named
@@ -1164,9 +1184,11 @@ func (s *BackendStorage) DeleteAppIf(ctx context.Context, tenantID, clientID str
 }
 
 // changeAppIf replaces (next set) or removes (next nil) the application while
-// owned accepts it. The legacy copy is changed FIRST: GetApp falls back to it,
-// so a removal that stopped between the two keys must not leave the legacy
-// copy as the only record.
+// owned accepts it. The scoped record is the authority (GetApp resolves a
+// legacy copy to it), so a replacement swaps the scoped key first and then
+// brings the legacy copy up to date; a legacy copy that stays behind is never
+// served. A removal takes the legacy copy away first, so it cannot bring the
+// removed client back, and puts it back when the scoped removal loses.
 func (s *BackendStorage) changeAppIf(ctx context.Context, op, tenantID, clientID string, owned func(*Application) bool, next []byte) (bool, error) {
 	ctx = appTenantContext(ctx, tenantID)
 	key := appKey(tenantID, clientID)
@@ -1185,31 +1207,37 @@ func (s *BackendStorage) changeAppIf(ctx context.Context, op, tenantID, clientID
 		if current.TenantID != tenantID || !owned(&current) {
 			return false, nil
 		}
-		// A legacy copy that is absent or holds another writer's bytes is
-		// left as it is.
+
 		if next != nil {
-			_, err = s.swapper.CompareAndSwap(ctx, legacyAppKey(clientID), raw, next)
-		} else {
-			_, err = s.deleter.CompareAndDelete(ctx, legacyAppKey(clientID), raw)
+			won, err := s.swapper.CompareAndSwap(ctx, key, raw, next)
+			if err != nil {
+				return false, err
+			}
+			if !won {
+				continue
+			}
+			s.refreshLegacyApp(ctx, tenantID, clientID, next)
+			return true, nil
 		}
+
+		removedLegacy, lost, err := s.removeLegacyApp(ctx, tenantID, clientID)
 		if err != nil {
 			return false, err
 		}
-		var won bool
-		if next != nil {
-			won, err = s.swapper.CompareAndSwap(ctx, key, raw, next)
-		} else {
-			won, err = s.deleter.CompareAndDelete(ctx, key, raw)
-		}
-		if err != nil {
-			return false, err
-		}
-		if !won {
+		if lost {
 			continue
 		}
-		if next == nil {
-			s.dropAppTenantIndex(ctx, tenantID, clientID)
+		won, err := s.deleter.CompareAndDelete(ctx, key, raw)
+		if err != nil || !won {
+			if removedLegacy {
+				s.restoreLegacyApp(ctx, tenantID, clientID)
+			}
+			if err != nil {
+				return false, err
+			}
+			continue
 		}
+		s.dropAppTenantIndex(ctx, tenantID, clientID)
 		return true, nil
 	}
 	return false, &dberrors.QBError{
@@ -1217,6 +1245,63 @@ func (s *BackendStorage) changeAppIf(ctx context.Context, op, tenantID, clientID
 		Op:   op,
 		Err:  &IAMMessageError{Message: "the application kept changing under a conditional write"},
 	}
+}
+
+// legacyAppOf reads the legacy copy of clientID and reports whether it is the
+// copy of (tenantID, clientID). An absent copy, or one of another client or
+// tenant, is not.
+func (s *BackendStorage) legacyAppOf(ctx context.Context, tenantID, clientID string) ([]byte, bool, error) {
+	raw, err := s.get(ctx, legacyAppKey(clientID))
+	if err != nil {
+		if dberrors.IsNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	var legacy Application
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		return nil, false, nil
+	}
+	return raw, legacy.TenantID == tenantID && legacy.ClientID == clientID, nil
+}
+
+// refreshLegacyApp brings the legacy copy of a replaced application up to
+// date, by compare-and-swap of the bytes it holds, when it exists and is the
+// copy of (tenantID, clientID). It is best effort: GetApp never serves a
+// legacy copy over its scoped record.
+func (s *BackendStorage) refreshLegacyApp(ctx context.Context, tenantID, clientID string, next []byte) {
+	raw, ours, err := s.legacyAppOf(ctx, tenantID, clientID)
+	if err != nil || !ours {
+		return
+	}
+	_, _ = s.swapper.CompareAndSwap(ctx, legacyAppKey(clientID), raw, next)
+}
+
+// removeLegacyApp removes the legacy copy of (tenantID, clientID) by the bytes
+// it holds itself. It reports whether a copy was removed, and lost when the
+// copy changed under the removal, so the caller tries again.
+func (s *BackendStorage) removeLegacyApp(ctx context.Context, tenantID, clientID string) (removed, lost bool, err error) {
+	raw, ours, err := s.legacyAppOf(ctx, tenantID, clientID)
+	if err != nil || !ours {
+		return false, false, err
+	}
+	won, err := s.deleter.CompareAndDelete(ctx, legacyAppKey(clientID), raw)
+	if err != nil {
+		return false, false, err
+	}
+	return won, !won, nil
+}
+
+// restoreLegacyApp puts back, from the current scoped record, the legacy copy
+// a removal took away before its scoped removal lost, so a lookup without a
+// tenant still finds the client. The guarded create never overwrites a copy
+// another writer put there meanwhile.
+func (s *BackendStorage) restoreLegacyApp(ctx context.Context, tenantID, clientID string) {
+	current, err := s.get(ctx, appKey(tenantID, clientID))
+	if err != nil {
+		return
+	}
+	_, _ = s.creator.PutIfAbsent(ctx, legacyAppKey(clientID), current)
 }
 
 // dropAppTenantIndex removes the tenant index entry of a deleted application,
@@ -1384,10 +1469,15 @@ func (s *BackendStorage) ValidateClientSecret(ctx context.Context, clientID, cli
 		s.warnClientAuthFailed(clientID, app.TenantID, clientAuthReasonSecretMismatch)
 		return false, nil
 	}
-	// Decided after the derivation, so a disabled client costs what a wrong
-	// secret costs and gets the same answer.
+	// Both are decided after the derivation, so a disabled client or a
+	// certificate client costs what a wrong secret costs and gets the same
+	// answer.
 	if app.Disabled {
 		s.warnClientAuthFailed(clientID, app.TenantID, clientAuthReasonDisabled)
+		return false, nil
+	}
+	if !methodAcceptsSecret(app.TokenEndpointAuthMethod) {
+		s.warnClientAuthFailed(clientID, app.TenantID, clientAuthReasonCertificateMethod)
 		return false, nil
 	}
 	return true, nil
@@ -1405,6 +1495,9 @@ const (
 	clientAuthReasonDisabled       = "client disabled"
 	clientAuthReasonTenantMismatch = "tenant mismatch"
 	clientAuthReasonRecordCorrupt  = "client record does not decode"
+	// clientAuthReasonCertificateMethod: the secret matched, but the client is
+	// registered to authenticate with a certificate.
+	clientAuthReasonCertificateMethod = "client registered for certificate authentication"
 )
 
 // warnClientAuthFailed records which check refused a client authentication.

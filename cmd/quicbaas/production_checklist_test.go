@@ -177,6 +177,27 @@ func TestProductionChecklistCommandsExist(t *testing.T) {
 	}
 }
 
+// The commands that give the standalone stack's Prometheus its client exist
+// (go-quicbaas#4774).
+func TestStandaloneMonitoringCommandsExist(t *testing.T) {
+	const inNode = "exec -T quicbaas-standalone quicbaas "
+	var checked []string
+	for _, block := range fencedBlocks(readText(t, "../../test/integration/README.md"), "bash") {
+		for _, line := range strings.Split(block, "\n") {
+			_, command, found := strings.Cut(line, inNode)
+			if !found {
+				continue
+			}
+			command = strings.TrimSuffix(command, ")")
+			checked = append(checked, command)
+			assert.NoError(t, commandFault(rootCmd, "quicbaas "+command), "README command %q", command)
+		}
+	}
+	all := strings.Join(checked, "\n")
+	require.Contains(t, all, "auth login ")
+	require.Contains(t, all, "oauth2 client create ")
+}
+
 func TestCommandFault(t *testing.T) {
 	require.NoError(t, commandFault(rootCmd, "quicbaas backup verify <backup-id>  # after create"))
 	require.Error(t, commandFault(rootCmd, "quicbaas backup create --type full --name daily"), "unknown flag")

@@ -6,6 +6,7 @@ option go_package = "github.com/jeremyhahn/go-quicbaas/api/proto/iam;iam";
 
 import "google/protobuf/timestamp.proto";
 import "google/protobuf/duration.proto";
+import "google/protobuf/field_mask.proto";
 import "pkg/api/grpc/proto/qrdbv1/authz.proto";
 
 // IAM Service for identity and access management
@@ -437,8 +438,12 @@ message Application {
   google.protobuf.Timestamp updated_at = 10;
   // token_endpoint_auth_method is the RFC 7591 §2 client authentication method.
   string token_endpoint_auth_method = 11;
+  // The registered certificates of a self_signed_tls_client_auth client: the
+  // address of its JWK Set, or the set itself as JSON.
+  string jwks_uri = 12;
+  string jwks = 13;
   // disabled is true for an application every client authentication refuses.
-  bool disabled = 12;
+  bool disabled = 14;
 }
 
 message Policy {
@@ -928,6 +933,11 @@ message RegisterAppRequest {
   // token_endpoint_auth_method is the RFC 7591 §2 client authentication
   // method; empty registers the default, client_secret_basic.
   string token_endpoint_auth_method = 7;
+  // jwks_uri is the https address of the JWK Set with the certificates of a
+  // self_signed_tls_client_auth client; jwks is the set itself, as JSON.
+  // Never both (RFC 7591 §2).
+  string jwks_uri = 8;
+  string jwks = 9;
 }
 
 message GetAppRequest {
@@ -1169,8 +1179,19 @@ message UpdateAdminAssignmentRequest {
   repeated string denied_permissions = 5;
   repeated ResourceScope resource_scopes = 6;
   google.protobuf.Timestamp expires_at = 7;
+  // active is false when a client leaves it out, so an update without an
+  // update_mask always sets the state.
   bool active = 8;
   map<string, string> metadata = 9;
+  // update_mask names the fields of this message the update changes, by their
+  // names here. A named list that is empty clears the stored one, except
+  // tenant_ids, which is refused: an assignment with no tenants has the scope of
+  // the system tenant. Named metadata entries are merged into the stored ones,
+  // and naming metadata without an entry is refused. A field that is not named
+  // keeps its stored value, and a mask that names nothing changes nothing.
+  // Without a mask, active is always applied and every other field is applied
+  // when it is set.
+  google.protobuf.FieldMask update_mask = 10;
 }
 
 // DeleteAdminAssignmentRequest deletes an admin assignment

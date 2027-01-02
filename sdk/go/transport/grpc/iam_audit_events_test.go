@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -38,10 +39,16 @@ import (
 const auditTestTenant = "t1"
 
 // recordingAuditServer is the server's own audit service, which also keeps
-// each query it is sent.
+// each query and each event it is sent.
 type recordingAuditServer struct {
 	*grpcapi.AuditServer
 	queries []*iampb.QueryAuditEventsRequest
+	records []*iampb.RecordAuditEventRequest
+}
+
+func (s *recordingAuditServer) RecordAuditEvent(ctx context.Context, req *iampb.RecordAuditEventRequest) (*iampb.RecordAuditEventResponse, error) {
+	s.records = append(s.records, req)
+	return s.AuditServer.RecordAuditEvent(ctx, req)
 }
 
 func (s *recordingAuditServer) QueryAuditEvents(ctx context.Context, req *iampb.QueryAuditEventsRequest) (*iampb.QueryAuditEventsResponse, error) {
@@ -209,6 +216,7 @@ func TestAuditQueryFilters(t *testing.T) {
 		{"event_type", iam.AuditFilter{EventType: iam.AuditEventTypeSession}, &iampb.QueryAuditEventsRequest{EventTypes: []string{"session"}}},
 		{"event_types", iam.AuditFilter{EventTypes: []iam.AuditEventType{iam.AuditEventTypeAuthentication, iam.AuditEventTypeMFA}},
 			&iampb.QueryAuditEventsRequest{EventTypes: []string{"authentication", "mfa"}}},
+		{"categories", iam.AuditFilter{Categories: []string{"security"}}, &iampb.QueryAuditEventsRequest{Categories: []string{"security"}}},
 		{"outcome", iam.AuditFilter{Outcome: ptr(iam.AuditOutcomeSuccess)}, &iampb.QueryAuditEventsRequest{Outcomes: []string{"success"}}},
 		{"outcome", iam.AuditFilter{Outcome: ptr(iam.AuditOutcomeDenied)}, &iampb.QueryAuditEventsRequest{Outcomes: []string{"denied"}}},
 		{"start_time", iam.AuditFilter{StartTime: start}, &iampb.QueryAuditEventsRequest{StartTime: timestamppb.New(start)}},
@@ -245,4 +253,69 @@ func TestAuditQueryFilters(t *testing.T) {
 		})
 	}
 	requireEveryAuditFilterTested(t, tested)
+}
+
+// auditCategories is the category of each event type the SDK can record.
+var auditCategories = map[iam.AuditEventType]serveriam.AuditCategory{
+	iam.AuditEventTypeAuthentication:   serveriam.AuditCategoryAuthentication,
+	iam.AuditEventTypeMFA:              serveriam.AuditCategoryAuthentication,
+	iam.AuditEventTypeSession:          serveriam.AuditCategoryAuthentication,
+	iam.AuditEventTypeAuthorization:    serveriam.AuditCategoryAuthorization,
+	iam.AuditEventTypePolicyChange:     serveriam.AuditCategoryAuthorization,
+	iam.AuditEventTypeUserManagement:   serveriam.AuditCategoryAdministration,
+	iam.AuditEventTypeRoleManagement:   serveriam.AuditCategoryAdministration,
+	iam.AuditEventTypeTenant:           serveriam.AuditCategoryAdministration,
+	iam.AuditEventTypeApplication:      serveriam.AuditCategoryAdministration,
+	iam.AuditEventTypeKeyUse:           serveriam.AuditCategorySecurity,
+	iam.AuditEventTypePolicyManagement: serveriam.AuditCategorySecurity,
+	iam.AuditEventTypeDataAccess:       serveriam.AuditCategorySecurity,
+	iam.AuditEventTypeConfiguration:    serveriam.AuditCategorySecurity,
+	iam.AuditEventTypeSystem:           serveriam.AuditCategorySecurity,
+	iam.AuditEventTypeGDPR:             serveriam.AuditCategorySecurity,
+	iam.AuditEventTypeAdmin:            serveriam.AuditCategorySecurity,
+}
+
+func TestRecordedAuditEventCategory(t *testing.T) {
+	for eventType := iam.AuditEventType(0); eventType.String() != "unknown"; eventType++ {
+		t.Run(eventType.String(), func(t *testing.T) {
+			want, ok := auditCategories[eventType]
+			require.True(t, ok, "no case covers the event type")
+			sent, err := convertSDKAuditEventToProto(&iam.AuditEvent{EventType: eventType})
+			require.NoError(t, err)
+			assert.Equal(t, eventType.String(), sent.EventType)
+			assert.Equal(t, string(want), sent.Category)
+		})
+	}
+}
+
+// A query for the category of a recorded event finds the event.
+func TestRecordedAuditEventFoundByCategory(t *testing.T) {
+	client, audit := newAuditEventsClient(t)
+	id, err := client.Record(context.Background(), &iam.AuditEvent{
+		TenantID: auditTestTenant, EventType: iam.AuditEventTypeRoleManagement, Action: "role.assign",
+	})
+	require.NoError(t, err)
+
+	found, err := client.Query(context.Background(), &iam.AuditFilter{
+		TenantID: auditTestTenant, Categories: []string{"administration"},
+	})
+	require.NoError(t, err)
+	require.Len(t, audit.records, 1)
+	require.Len(t, audit.queries, 1)
+	assert.Equal(t, audit.queries[0].Categories, []string{audit.records[0].Event.Category})
+	require.Len(t, found.Events, 1)
+	assert.Equal(t, id, found.Events[0].ID)
+}
+
+// An offset that does not fit the 32 bits of the message is refused, not cut
+// to its low bits, which are zero for both of these.
+func TestAuditQueryRefusesOffsetOver32Bits(t *testing.T) {
+	for _, offset := range []int{4294967296, -4294967296} {
+		t.Run(strconv.Itoa(offset), func(t *testing.T) {
+			client, audit := newAuditEventsClient(t)
+			_, err := client.Query(context.Background(), &iam.AuditFilter{TenantID: auditTestTenant, Offset: offset})
+			require.Error(t, err)
+			assert.Empty(t, audit.queries)
+		})
+	}
 }

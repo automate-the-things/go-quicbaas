@@ -196,6 +196,42 @@ func TestIAMTransportParityMCPUserDeleteAndRotateSecret(t *testing.T) {
 	}
 }
 
+// TestIAMTransportParityMCPAppUpdateTakesTenantsCreate pins the app update
+// tool to the grant of REST PUT .../apps/{client_id} and gRPC UpdateApp. An
+// update can replace the certificates a client logs in with, so a principal
+// that holds only tenants:update is refused at the gate, and one that holds
+// tenants:create passes it.
+func TestIAMTransportParityMCPAppUpdateTakesTenantsCreate(t *testing.T) {
+	const tool = "quicbaas_iam_app_update"
+	for _, caller := range []struct {
+		granted string
+		allowed bool
+	}{
+		{granted: "tenants:update", allowed: false},
+		{granted: "tenants:create", allowed: true},
+	} {
+		t.Run(caller.granted, func(t *testing.T) {
+			resource, action, ok := getToolQRDBPermission(tool)
+			require.True(t, ok, "the tool has no permission")
+			identity := &qrdbsdk.Identity{Subject: "30001", TenantID: "acme"}
+			authz := &grantAuthorizer{grants: map[string]bool{caller.granted: true}}
+			err := authz.Authorize(context.Background(), identity, resource, action)
+			assert.Equal(t, []string{"tenants:create"}, authz.asked)
+			if caller.allowed {
+				require.NoError(t, err)
+				return
+			}
+			var denied *qrdbsdk.PermissionDeniedError
+			require.ErrorAs(t, err, &denied)
+		})
+	}
+	for _, spec := range ModuleTools() {
+		if spec.Name == tool && (spec.Resource != "tenants" || spec.Action != "create") {
+			t.Errorf("served spec for %q is %s:%s, want tenants:create", tool, spec.Resource, spec.Action)
+		}
+	}
+}
+
 // TestIAMRESTParityMCPTenantScoped pins the cross-tenant guard on every
 // mapped federation, gdpr and policy tool that reads tenant_id.
 func TestIAMRESTParityMCPTenantScoped(t *testing.T) {

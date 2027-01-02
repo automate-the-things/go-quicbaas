@@ -1211,9 +1211,9 @@ func (m *MemoryStorage) ValidateClientSecret(ctx context.Context, clientID, clie
 
 	m.mu.RLock()
 	app, exists := m.apps[clientID]
-	stored, disabled := "", false
+	stored, method, disabled := "", "", false
 	if exists {
-		stored, disabled = app.ClientSecret, app.Disabled
+		stored, method, disabled = app.ClientSecret, app.TokenEndpointAuthMethod, app.Disabled
 	}
 	m.mu.RUnlock()
 
@@ -1245,8 +1245,12 @@ func (m *MemoryStorage) ValidateClientSecret(ctx context.Context, clientID, clie
 		}
 		return false, err
 	}
-	// Decided after the derivation, as BackendStorage does.
-	return ok && !disabled, nil
+	// Refused after the derivation, as BackendStorage does, so neither a
+	// disabled client nor the method changes the latency.
+	if ok && (disabled || !methodAcceptsSecret(method)) {
+		return false, nil
+	}
+	return ok, nil
 }
 
 // TokenStorage implementation

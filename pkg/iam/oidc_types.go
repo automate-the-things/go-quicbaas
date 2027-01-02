@@ -683,6 +683,14 @@ type RegisterAppOptions struct {
 	// value must be one of the supported methods (see
 	// ValidateTokenEndpointAuthMethod).
 	TokenEndpointAuthMethod string
+
+	// JWKS is the JWK Set whose keys carry the client's certificates in x5c.
+	// self_signed_tls_client_auth requires JWKS or JWKSURI, never both; every
+	// other method refuses them.
+	JWKS string
+
+	// JWKSURI is the https address of such a JWK Set.
+	JWKSURI string
 }
 
 // UpdateAppOptions contains options for updating an OAuth2 application.
@@ -720,12 +728,22 @@ type UpdateAppOptions struct {
 	// write, so the old certificate stops binding at once. It must be the
 	// base64url SHA-256 digest CertThumbprintS256 produces. A pointer to the
 	// empty string clears the pin, which is refused for a
-	// self_signed_tls_client_auth client.
+	// self_signed_tls_client_auth client. A client that has registered JWKS or
+	// JWKSURI refuses a pin: its set is the only source of its certificates.
 	MTLSCertThumbprint *string
 
 	// Enabled disables (false) or enables (true) the application: a disabled
 	// application is refused at every client authentication.
 	Enabled *bool
+
+	// JWKS replaces the registered JWK Set of a self_signed_tls_client_auth
+	// client in the same write, so a certificate that is not in the new set
+	// stops authenticating at once. It replaces a registered JWKSURI and a
+	// pinned thumbprint too. A pointer to the empty string removes the set.
+	JWKS *string
+
+	// JWKSURI replaces the registered address of the JWK Set in the same way.
+	JWKSURI *string
 
 	// The fields below are carried by the SDK's UpdateAppRequest but have no
 	// place in Application. An update that sets any of them is refused with
@@ -751,12 +769,6 @@ type UpdateAppOptions struct {
 
 	// TOSURI is the terms of service URL (not stored).
 	TOSURI *string
-
-	// JWKSURI is the JWKS URL (not stored).
-	JWKSURI *string
-
-	// JWKS is the inline JWKS (not stored).
-	JWKS *string
 
 	// AccessTokenTTL is the access token lifetime (not stored).
 	AccessTokenTTL *time.Duration
@@ -785,8 +797,6 @@ func (o UpdateAppOptions) unstoredFields() []string {
 		{"logo_uri", o.LogoURI != nil},
 		{"policy_uri", o.PolicyURI != nil},
 		{"tos_uri", o.TOSURI != nil},
-		{"jwks_uri", o.JWKSURI != nil},
-		{"jwks", o.JWKS != nil},
 		{"access_token_ttl", o.AccessTokenTTL != nil},
 		{"refresh_token_ttl", o.RefreshTokenTTL != nil},
 		{"id_token_ttl", o.IDTokenTTL != nil},

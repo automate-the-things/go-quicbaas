@@ -68,9 +68,10 @@ func runLintGo(t *testing.T, memoryMax *string, exit string) (string, []string, 
 }
 
 // TestLintGoBoundsMemoryByTheCgroupCap checks the environment and arguments
-// the lint recipe gives golangci-lint for each kind of cgroup memory.max: a
-// numeric cap sets GOMEMLIMIT to three quarters of it, a cap of 8 GiB or less
-// also adds --concurrency=2, and an unbounded or unreadable cap sets neither.
+// the lint recipe gives golangci-lint for each kind of cgroup memory.max:
+// GOMEMLIMIT is 8 GiB, also when the cap is unbounded or unreadable, or three
+// quarters of a numeric cap when that is less. Only a cap of 8 GiB or less
+// adds --concurrency=2.
 func TestLintGoBoundsMemoryByTheCgroupCap(t *testing.T) {
 	str := func(s string) *string { return &s }
 	cases := []struct {
@@ -80,9 +81,11 @@ func TestLintGoBoundsMemoryByTheCgroupCap(t *testing.T) {
 		concurrency bool
 	}{
 		{name: "8 GiB cap", memoryMax: str("8589934592\n"), gomemlimit: "GOMEMLIMIT=6442450944", concurrency: true},
-		{name: "16 GiB cap", memoryMax: str("17179869184\n"), gomemlimit: "GOMEMLIMIT=12884901888"},
-		{name: "unbounded", memoryMax: str("max\n"), gomemlimit: "GOMEMLIMIT=unset"},
-		{name: "unreadable", memoryMax: nil, gomemlimit: "GOMEMLIMIT=unset"},
+		{name: "10 GiB cap", memoryMax: str("10737418240\n"), gomemlimit: "GOMEMLIMIT=8053063680"},
+		{name: "12 GiB cap", memoryMax: str("12884901888\n"), gomemlimit: "GOMEMLIMIT=8589934592"},
+		{name: "16 GiB cap", memoryMax: str("17179869184\n"), gomemlimit: "GOMEMLIMIT=8589934592"},
+		{name: "unbounded", memoryMax: str("max\n"), gomemlimit: "GOMEMLIMIT=8589934592"},
+		{name: "unreadable", memoryMax: nil, gomemlimit: "GOMEMLIMIT=8589934592"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

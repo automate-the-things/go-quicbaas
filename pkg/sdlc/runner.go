@@ -595,6 +595,7 @@ func (s *runnerRun) recordSummary(ctx context.Context, err error) {
 	if job == nil || job.TaskID == "" {
 		return
 	}
+	auditGitFailure(s.job, err, s.failedChecks)
 	summary := summarizeRun(runSummaryInput{
 		TaskID: job.TaskID, JobID: s.job.JobID, Attempt: job.Attempt, Err: err,
 		LastState: s.lastState, ParkKind: s.parked.kind, FaultClass: s.parked.faultClass,
@@ -1091,6 +1092,10 @@ func (s *runnerRun) spawnRequest(ctx context.Context) (*orchestration.SpawnSessi
 		if err := addGitConfig(req.Env, "core.hooksPath", softwarefactoryworker.HooksDir); err != nil {
 			return nil, err
 		}
+	}
+	applySessionTelemetry(req, s.attempt.binding.Telemetry, s.job.TenantID)
+	if err := applyManagedSettings(req, s.attempt.binding.ManagedSettings); err != nil {
+		return nil, err
 	}
 	// SigningScopeDelivery, which is the whole of what makes this container
 	// different from the reviewer's and triage's: its agent serves the commit

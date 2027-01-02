@@ -20,10 +20,12 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -335,11 +337,53 @@ func TestHTTPTransport_UploadPreKeys_Error(t *testing.T) {
 	tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no", http.StatusBadRequest)
 	}))
-	// UploadPreKeys returns the do() error directly; assert it is non-nil
-	// so a server failure is not silently swallowed.
-	if err := tr.UploadPreKeys(context.Background(), SignalAccount{ACI: "a"}, PreKeyBundleUpload{}); err == nil {
+	err := tr.UploadPreKeys(context.Background(), SignalAccount{ACI: "a"}, PreKeyBundleUpload{})
+	if err == nil {
 		t.Fatalf("expected error on 400")
 	}
+	requireTyped(t, err, "signalbridge.HTTPTransport.UploadPreKeys", ErrKindTransport)
+}
+
+// requireTyped fails unless err itself, not only something it wraps, is an
+// *Error with the given op and kind.
+func requireTyped(t *testing.T, err error, op string, kind ErrKind) {
+	t.Helper()
+	typed, ok := err.(*Error)
+	if !ok {
+		t.Fatalf("error is a %T, want an *Error: %v", err, err)
+	}
+	if typed.Op != op || typed.Kind != kind {
+		t.Fatalf("error has op %q and kind %q, want %q and %q", typed.Op, typed.Kind, op, kind)
+	}
+}
+
+// TestHTTPTransport_UploadPreKeys_Unreachable returns a typed error when the
+// server cannot be reached at all.
+func TestHTTPTransport_UploadPreKeys_Unreachable(t *testing.T) {
+	tr, srv := newTransport(t, http.NotFoundHandler())
+	srv.Close()
+	err := tr.UploadPreKeys(context.Background(), SignalAccount{ACI: "a"}, PreKeyBundleUpload{})
+	requireTyped(t, err, "signalbridge.HTTPTransport.UploadPreKeys", ErrKindTransport)
+	var urlErr *url.Error
+	if !errors.As(err, &urlErr) {
+		t.Fatalf("the cause is lost: %v", err)
+	}
+}
+
+// TestHTTPTransport_Do_TypedErrors covers each way a request can fail before,
+// during and after the exchange.
+func TestHTTPTransport_Do_TypedErrors(t *testing.T) {
+	const op = "signalbridge.HTTPTransport.do"
+	ctx := context.Background()
+	tr, srv := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("not json"))
+	}))
+	requireTyped(t, tr.do(ctx, http.MethodPost, "/", nil, make(chan int), nil), op, ErrKindInvalidInput)
+	requireTyped(t, tr.do(ctx, "bad method", "/", nil, nil, nil), op, ErrKindInvalidInput)
+	var out map[string]any
+	requireTyped(t, tr.do(ctx, http.MethodGet, "/", nil, nil, &out), op, ErrKindTransport)
+	srv.Close()
+	requireTyped(t, tr.do(ctx, http.MethodGet, "/", nil, nil, nil), op, ErrKindTransport)
 }
 
 // TestHTTPTransport_PreKeyCount reads the server's remaining count.
@@ -403,12 +447,72 @@ func TestHTTPTransport_FetchPreKeyBundle(t *testing.T) {
 	}
 }
 
+// TestHTTPTransport_FetchedBundleEncryptsToItsOwner: a bundle made by the
+// package's own store survives the service's wire form. Alice encrypts with
+// what the transport fetched and Bob reads the text.
+func TestHTTPTransport_FetchedBundleEncryptsToItsOwner(t *testing.T) {
+	alice, bob, published, ok := newPublishedBundle(t)
+	if !ok {
+		return
+	}
+	enc := base64.StdEncoding.EncodeToString
+	resp := signalapi.PreKeyResponseEntity{
+		IdentityKey: enc(published.IdentityKey),
+		Devices: []signalapi.PreKeyResponseItemEntity{{
+			DeviceId:       uint64(published.DeviceID),
+			RegistrationId: published.RegistrationID,
+			SignedPreKey: &signalapi.SignedPreKeyEntity{
+				KeyId: uint64(published.SignedPreKeyID), PublicKey: enc(published.SignedPreKeyPub), Signature: enc(published.SignedPreKeySig),
+			},
+			PreKey: &signalapi.PreKeyEntity{KeyId: uint64(published.PreKeyID), PublicKey: enc(published.PreKeyPub)},
+			PqPreKey: &signalapi.KEMSignedPreKeyEntity{
+				KeyId: uint64(published.KyberPreKeyID), PublicKey: enc(published.KyberPreKeyPub), Signature: enc(published.KyberPreKeySig),
+			},
+		}},
+	}
+	tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := json.NewEncoder(w).Encode(&resp); err != nil {
+			t.Errorf("encode the bundle: %v", err)
+		}
+	}))
+	fetched, err := tr.FetchPreKeyBundle(context.Background(), SignalAccount{ACI: bundleAliceACI, Password: "p"}, bundleBobACI, 1)
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	envs, err := encryptWithBundle(alice, fetched)
+	if err != nil {
+		t.Fatalf("encrypt with the fetched bundle: %v", err)
+	}
+	requireHelloBob(t, bob, envs)
+}
+
 func TestHTTPTransport_FetchPreKeyBundle_Error(t *testing.T) {
 	tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no", http.StatusNotFound)
 	}))
 	if _, err := tr.FetchPreKeyBundle(context.Background(), SignalAccount{ACI: "a"}, "r", 1); !IsKind(err, ErrKindTransport) {
 		t.Fatalf("want transport, got %v", err)
+	}
+}
+
+// TestHTTPTransport_FetchPreKeyBundle_MalformedOneTimePreKey asserts that a
+// one-time pre-key the server sent but the bridge cannot decode is an error,
+// not a bundle without a one-time pre-key.
+func TestHTTPTransport_FetchPreKeyBundle_MalformedOneTimePreKey(t *testing.T) {
+	for name, key := range map[string]string{"bad base64": "!!", "empty": ""} {
+		t.Run(name, func(t *testing.T) {
+			tr, _ := newTransport(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_ = json.NewEncoder(w).Encode(&signalapi.PreKeyResponseEntity{
+					Devices: []signalapi.PreKeyResponseItemEntity{{
+						DeviceId: 1,
+						PreKey:   &signalapi.PreKeyEntity{KeyId: 8, PublicKey: key},
+					}},
+				})
+			}))
+			if _, err := tr.FetchPreKeyBundle(context.Background(), SignalAccount{ACI: "a"}, "r", 1); !IsKind(err, ErrKindProtocol) {
+				t.Fatalf("want a protocol error, got %v", err)
+			}
+		})
 	}
 }
 
