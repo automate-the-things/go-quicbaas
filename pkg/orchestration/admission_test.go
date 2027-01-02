@@ -302,10 +302,10 @@ func TestNewAdmissionController_DefaultsTheClock(t *testing.T) {
 // reported "inflight=2 slots=0" against a quota of 2 for the whole pass.
 //
 // THE FLEET AXIS: the same lease DOES consume a fleet slot, because the job
-// runs a container (owner ruling, 2026-09-25). The plan used to leave it out
-// while fleetCapacityJobLeaseStore counted it, so the plan handed out a slot
-// the lease store then refused. A dormant lease, whose job runs nothing, is
-// off both axes.
+// runs a container. The plan used to leave it out while
+// fleetCapacityJobLeaseStore counted it, so the plan handed out a slot the
+// lease store then refused. A dormant lease, whose job runs nothing, is off
+// both axes.
 func TestPlan_AnOffBudgetLeaseHoldsNoProjectSlotButAFleetSlot(t *testing.T) {
 	t.Parallel()
 	rig := newAdmissionRig(t)

@@ -31,6 +31,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
+	"github.com/jeremyhahn/go-quicbaas/pkg/auth"
 	quicbaaspermission "github.com/jeremyhahn/go-quicbaas/pkg/permission"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service/mocks"
@@ -212,6 +213,75 @@ func TestStandaloneModule_RegisteredGRPCAndQUICFlushNeedTheSecurityOfficer(t *te
 				assert.Zero(t, flushes, "the Owner's flush must not reach the backend")
 				require.NoError(t, callClearCache(t, reg, store.caller(t, qrdbsdk.RoleNameSO), chained))
 				assert.Equal(t, 1, flushes, "the Security Officer's flush reaches the backend")
+			}
+		})
+	}
+}
+
+// accountSeededRoleStore is seededRoleStore plus the account lookup: the
+// role identifiers each system-tenant account holds now.
+type accountSeededRoleStore struct {
+	*seededRoleStore
+	accounts map[uint64][]string
+}
+
+// Compile-time interface check.
+var _ SecurityOfficerAccountRoles = accountSeededRoleStore{}
+
+func (s accountSeededRoleStore) StoredRoleIDs(_ context.Context, tenantID string, userID uint64) ([]string, error) {
+	if tenantID != qrdbsdk.SystemTenantID {
+		return nil, nil
+	}
+	return s.accounts[userID], nil
+}
+
+// officerBearer is the identity a Security Officer's bearer token resolves
+// to: its sub, tenant and verified uid, but no role identifiers.
+func officerBearer(userID uint64) context.Context {
+	return qrdbsdk.WithIdentity(context.Background(), auth.MarkTokenSubject(&qrdbsdk.Identity{
+		Subject: "officer", TenantID: qrdbsdk.SystemTenantID,
+		ScopePermissions: []string{string(quicbaaspermission.SharedStateManage)},
+	}, userID))
+}
+
+// The registered flush serves a Security Officer's bearer, decided by the
+// roles its account holds, on gRPC and on QUIC. A role store that cannot
+// read an account's roles cannot decide the bearer: the flush answers
+// Unavailable and never reaches the backend.
+func TestStandaloneModule_RegisteredFlushDecidesAnOfficerBearerByItsAccount(t *testing.T) {
+	const officer = uint64(42)
+	seeded := newSeededRoleStore(t)
+	withLookup := accountSeededRoleStore{seededRoleStore: seeded,
+		accounts: map[uint64][]string{officer: {seeded.byName[qrdbsdk.RoleNameSO].ID}}}
+	for name, tc := range map[string]struct {
+		store qrdbsdk.RoleNameResolver
+		code  codes.Code
+	}{
+		"with the account lookup":    {store: withLookup, code: codes.OK},
+		"without the account lookup": {store: seeded, code: codes.Unavailable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			flushes := 0
+			facade := countingFacade(&flushes)
+			m, err := NewModule(func() service.QuicBaaS { return facade }, testLogger(t),
+				WithSecurityOfficerRoles(func() qrdbsdk.RoleNameResolver { return tc.store }))
+			require.NoError(t, err)
+			for transport, register := range map[string]func(grpc.ServiceRegistrar){
+				"grpc": m.RegisterGRPC,
+				"quic": m.RegisterQUIC,
+			} {
+				reg := &capturingRegistrar{}
+				register(reg)
+				for _, chained := range []bool{false, true} {
+					flushes = 0
+					err := callClearCache(t, reg, officerBearer(officer), chained)
+					assert.Equalf(t, tc.code, status.Code(err), "%s chained=%v: %v", transport, chained, err)
+					want := 0
+					if tc.code == codes.OK {
+						want = 1
+					}
+					assert.Equalf(t, want, flushes, "%s chained=%v", transport, chained)
+				}
 			}
 		})
 	}

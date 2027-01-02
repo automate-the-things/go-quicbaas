@@ -73,8 +73,11 @@ type Service struct {
 	// never registers or revokes a name. A claim older than the plane's
 	// stale-claim window is taken over; any verb's claim clears it.
 	RenewClaim *time.Time `json:"renew_claim,omitempty"`
-	Reason     string     `json:"reason,omitempty"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	// Unready is why the running instance is not in the registry; empty
+	// when it is ready, or has no probe that gates its name.
+	Unready   string    `json:"unready,omitempty"`
+	Reason    string    `json:"reason,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 	// Release is the release the service runs once a rollout switched it;
 	// its manifest is then the service's Manifest. Nil for a service that
 	// runs the manifest it was deployed with.
@@ -104,6 +107,11 @@ type Service struct {
 	// SlotConfig is what each filled slot's instance resolved at its
 	// launch, until a switch makes it the Config.
 	SlotConfig map[string][]ConfigResolution `json:"slot_config,omitempty"`
+	// SlotUnready is why each filled slot's instance is not ready, set at
+	// the fill when a probe gates it and cleared by its first ready report;
+	// a switch makes it the Unready, and waits for it to be empty. A ready
+	// slot has no entry.
+	SlotUnready map[string]string `json:"slot_unready,omitempty"`
 	// Slots is the release each filled slot runs, the active one included.
 	Slots map[string]Release `json:"slots,omitempty"`
 	// Epoch is the newest rollout claim a slot change was made under; a
