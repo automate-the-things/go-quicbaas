@@ -65,3 +65,34 @@ func TestCreateTask_SubjectIsACaller(t *testing.T) {
 		t.Errorf("task tenant = %q author = %q, want tenant-a and caller", task.TenantID, task.CreatedBy)
 	}
 }
+
+// TestCreateTask_RoutingTenantOfAnotherTenantIsForbidden pins that a caller
+// whose request names its own tenant is refused when the context routes the
+// store to another one: the record would be filed in that tenant's store.
+func TestCreateTask_RoutingTenantOfAnotherTenantIsForbidden(t *testing.T) {
+	t.Parallel()
+
+	callers := map[string]context.Context{
+		"central tenant": tenantctx.WithTenant(context.Background(), "tenant-a"),
+		"identity":       identityContext("tenant-a"),
+		"subject":        subjectContext("tenant-a"),
+	}
+	for name, caller := range callers {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			kv := newTenantRoutingTaskKV()
+			svc := pagedTestService(t)
+			svc.SetTaskStore(NewTaskStore(kv, NewProcessClaimArbiter()))
+			req := &CreateTaskRequest{TenantID: "tenant-a", Subject: "work"}
+
+			_, err := svc.CreateTask(ContextWithTenant(caller, "tenant-b"), req)
+			requireCrossTenant(t, err)
+			requireNoTasks(t, kv, "", "tenant-a", "tenant-b")
+
+			if _, err := svc.CreateTask(ContextWithTenant(caller, "tenant-a"), req); err != nil {
+				t.Fatalf("CreateTask() routed to the own tenant error = %v", err)
+			}
+		})
+	}
+}
