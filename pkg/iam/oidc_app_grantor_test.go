@@ -88,7 +88,7 @@ func withDenyRules(rules *DenyRuleSet) AppManagerOption {
 // newGrantorTestApp registers a client-credentials app in tenant-1 on an
 // AppManager whose grantor gate reads resolver and asks an authorizer that
 // allows. extra options apply last, so they can replace that authorizer.
-func newGrantorTestApp(t *testing.T, resolver PermissionResolver, extra ...AppManagerOption) (*AppManager, AppStorage, *Application) {
+func newGrantorTestApp(t *testing.T, resolver PermissionResolver, extra ...AppManagerOption) (*AppManager, *MemoryStorage, *Application) {
 	t.Helper()
 	storage := NewMemoryStorage()
 	opts := []AppManagerOption{withAuthorizer(&policyAuthorizer{}), withDenyRules(NewDenyRuleSet(nil))}
@@ -996,7 +996,7 @@ func TestAppGrantorGate_AuthorizerRequest(t *testing.T) {
 
 // failingAppStorage fails every tenant-scoped read of one client ID.
 type failingAppStorage struct {
-	AppStorage
+	*MemoryStorage
 	clientID string
 }
 
@@ -1007,13 +1007,13 @@ func (s *failingAppStorage) GetAppByTenant(ctx context.Context, tenantID, client
 	if clientID == s.clientID {
 		return nil, errAppStore
 	}
-	return s.AppStorage.GetAppByTenant(ctx, tenantID, clientID)
+	return s.MemoryStorage.GetAppByTenant(ctx, tenantID, clientID)
 }
 
 // serviceRotation is a target application that holds x:read, and a service
 // application whose client_credentials token calls the gate.
 type serviceRotation struct {
-	storage AppStorage
+	storage *MemoryStorage
 	mgr     *AppManager
 	target  *Application
 	service *Application
@@ -1122,7 +1122,7 @@ func TestAppGrantorGate_ServiceTokenRefused(t *testing.T) {
 		},
 		"lookup error": {
 			arrange: func(_ *testing.T, f *serviceRotation) {
-				f.mgr.storage = &failingAppStorage{AppStorage: f.storage, clientID: f.service.ClientID}
+				f.mgr.storage = &failingAppStorage{MemoryStorage: f.storage, clientID: f.service.ClientID}
 			},
 			ctx: token, reason: "service application lookup failed", cause: errAppStore,
 		},
@@ -1257,18 +1257,18 @@ func TestUpdateAppEmbedded_NeedsIdentityAndTenantOnly(t *testing.T) {
 
 // countingAppStorage counts the reads of single applications.
 type countingAppStorage struct {
-	AppStorage
+	*MemoryStorage
 	reads int
 }
 
 func (s *countingAppStorage) GetApp(ctx context.Context, clientID string) (*Application, error) {
 	s.reads++
-	return s.AppStorage.GetApp(ctx, clientID)
+	return s.MemoryStorage.GetApp(ctx, clientID)
 }
 
 func (s *countingAppStorage) GetAppByTenant(ctx context.Context, tenantID, clientID string) (*Application, error) {
 	s.reads++
-	return s.AppStorage.GetAppByTenant(ctx, tenantID, clientID)
+	return s.MemoryStorage.GetAppByTenant(ctx, tenantID, clientID)
 }
 
 // TestAppEmbedded_IdentityBeforeLookup proves an in-process update or rotation
@@ -1295,7 +1295,7 @@ func TestAppEmbedded_IdentityBeforeLookup(t *testing.T) {
 		t.Run(title, func(t *testing.T) {
 			t.Parallel()
 			mgr, stored, app := newGrantorTestApp(t, nil)
-			storage := &countingAppStorage{AppStorage: stored}
+			storage := &countingAppStorage{MemoryStorage: stored}
 			mgr.storage = storage
 			for _, clientID := range []string{app.ClientID, "no-such-client"} {
 				var unresolved *GrantorUnresolvedError
