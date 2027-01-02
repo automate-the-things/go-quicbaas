@@ -44,7 +44,7 @@ type Fixture struct {
 // switchableStorage is an application store that can be made to fail its
 // reads, as a store outage does.
 type switchableStorage struct {
-	iam.AppStorage
+	*iam.MemoryStorage
 	down atomic.Bool
 }
 
@@ -59,20 +59,20 @@ func (s *switchableStorage) GetAppByTenant(ctx context.Context, tenantID, client
 	if err := s.outage(); err != nil {
 		return nil, err
 	}
-	return s.AppStorage.GetAppByTenant(ctx, tenantID, clientID)
+	return s.MemoryStorage.GetAppByTenant(ctx, tenantID, clientID)
 }
 
 func (s *switchableStorage) ValidateClientSecret(ctx context.Context, clientID, clientSecret string) (bool, error) {
 	if err := s.outage(); err != nil {
 		return false, err
 	}
-	return s.AppStorage.ValidateClientSecret(ctx, clientID, clientSecret)
+	return s.MemoryStorage.ValidateClientSecret(ctx, clientID, clientSecret)
 }
 
 // New returns the fixture a transport's test server is built over.
 func New(t *testing.T) *Fixture {
 	t.Helper()
-	storage := &switchableStorage{AppStorage: iam.NewMemoryStorage()}
+	storage := &switchableStorage{MemoryStorage: iam.NewMemoryStorage()}
 	apps := iam.NewAppManager(storage, nil)
 	register := func(tenantID string) *iam.Application {
 		app, err := apps.RegisterApp(context.Background(), tenantID, iam.RegisterAppOptions{
