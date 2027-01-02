@@ -879,9 +879,16 @@ var qrdbToolExactMapping = map[string]qrdbToolResource{
 	"quicbaas_iam_app_register": toolPerm(qrdbsdk.PermissionTenantsCreate),
 	"quicbaas_iam_app_get":      {"tenants", "read"},
 	"quicbaas_iam_app_list":     {"tenants", "list"},
-	"quicbaas_iam_app_update":   {"tenants", "update"},
-	// REST POST .../apps/{client_id}/rotate-secret and gRPC RotateAppSecret
-	// take tenants:update, the grant app update takes (#2865).
+	// Update and secret rotation both change how a client logs in, and each
+	// tool takes the permission of its REST route and gRPC twin (#2865).
+	// An update (PUT .../apps/{client_id}, UpdateApp) can replace the
+	// certificates a client logs in with, so it takes tenants:create, the
+	// stricter grant: in the built-in roles it takes effect only for the
+	// system tenant's Admin. A rotation (POST .../rotate-secret,
+	// RotateAppSecret) takes tenants:update, and the app manager then also
+	// requires that the caller may grant every permission scope the client
+	// holds.
+	"quicbaas_iam_app_update":        toolPerm(qrdbsdk.PermissionTenantsCreate),
 	"quicbaas_iam_app_rotate_secret": {"tenants", "update"},
 	"quicbaas_iam_app_delete":        {"tenants", "delete"},
 

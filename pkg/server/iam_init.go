@@ -405,6 +405,17 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 	// barrier opens so its stored policies take over.
 	s.resyncABACOnTenantUnseal(policyEngine.SyncABAC)
 
+	// Create the audit logger backed by the embedded qrdb node's audit chain
+	// (node_audit_logger.go) — the ONE audit plane every subsystem emits
+	// onto (P5.2 of the login-plane plan): a durable, tamper-evident
+	// HMAC-chained file log (or a queryable in-memory ring in embedded/test
+	// contexts with no persistent audit path), never a per-tenant KV store
+	// or an in-memory fallback that loses records on restart. The sink is
+	// idempotently constructed here in case IAM init runs before the qrdb
+	// node wiring populates it (unifiedModuleServerOptions,
+	// qrdb_node.go) — both paths share the exact same sink instance.
+	auditLogger := iam.NewNodeAuditLogger(s.ensureQRDBAuditSink())
+
 	// Create app manager
 	// The grantor gate on application updates and secret rotations reads the
 	// caller's qrdb effective permissions through the same late-bound resolver
@@ -418,18 +429,8 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 		iam.WithGrantorUsers(identityStore),
 		iam.WithGrantorAuthorizer(s.storedUserNodeAuthorizer),
 		iam.WithGrantorDenyRules(s.liveDenyRules),
-		iam.WithGrantorDenyRuleAuthorizer(s.storedUserDenyAuthorizer))
-
-	// Create the audit logger backed by the embedded qrdb node's audit chain
-	// (node_audit_logger.go) — the ONE audit plane every subsystem emits
-	// onto (P5.2 of the login-plane plan): a durable, tamper-evident
-	// HMAC-chained file log (or a queryable in-memory ring in embedded/test
-	// contexts with no persistent audit path), never a per-tenant KV store
-	// or an in-memory fallback that loses records on restart. The sink is
-	// idempotently constructed here in case IAM init runs before the qrdb
-	// node wiring populates it (unifiedModuleServerOptions,
-	// qrdb_node.go) — both paths share the exact same sink instance.
-	auditLogger := iam.NewNodeAuditLogger(s.ensureQRDBAuditSink())
+		iam.WithGrantorDenyRuleAuthorizer(s.storedUserDenyAuthorizer),
+		iam.WithAppAuditLogger(auditLogger))
 
 	// Create session storage (WebAuthn sessions) and extended session manager.
 	// Both route through the per-tenant KVStore so a barrier-isolated tenant's
@@ -828,6 +829,10 @@ func (s *Server) initializeIAMComponents() (service.IAMComponents, error) {
 			ActivationClaims: activationClaims,
 			AuditLogger:      auditLogger,
 			TrustedIssuers:   s.config.IAM.PIVLogin.TrustedIssuers,
+			// The trust domain the gRPC tenant interceptor pins for client
+			// certificates, so an activation resolves the tenant a
+			// certificate logs in to by the same rule.
+			TrustDomain: s.config.IAM.SPIFFETrustDomain,
 		})
 		if err != nil {
 			return nil, &IAMComponentInitError{Component: "PIV activator", Cause: err}

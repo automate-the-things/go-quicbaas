@@ -133,6 +133,8 @@ func (h *IAMHandler) RegisterApp(w http.ResponseWriter, r *http.Request) {
 		ResponseTypes           []string `json:"response_types,omitempty"`
 		PKCERequired            bool     `json:"pkce_required"`
 		TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method,omitempty"`
+		JWKSURI                 string   `json:"jwks_uri,omitempty"`
+		JWKS                    string   `json:"jwks,omitempty"`
 	}
 
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -178,6 +180,8 @@ func (h *IAMHandler) RegisterApp(w http.ResponseWriter, r *http.Request) {
 		ResponseTypes:           req.ResponseTypes,
 		PKCERequired:            req.PKCERequired,
 		TokenEndpointAuthMethod: req.TokenEndpointAuthMethod,
+		JWKSURI:                 req.JWKSURI,
+		JWKS:                    req.JWKS,
 	}
 
 	app, err := mgr.RegisterApp(ctx, tenantID, opts)
