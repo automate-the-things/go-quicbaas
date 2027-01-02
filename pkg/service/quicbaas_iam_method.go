@@ -466,6 +466,26 @@ func (w *iamServiceWrapper) GetRole(ctx context.Context, req *IAMGetRoleRequest)
 	}, nil
 }
 
+func (w *iamServiceWrapper) GetRoleByName(ctx context.Context, req *IAMGetRoleByNameRequest) (*IAMGetRoleResponse, error) {
+	is, err := w.provider.GetIdentityStore(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if is == nil {
+		return nil, errors.New(errors.ErrUnavailable, "iam.GetRoleByName", "identity store not available")
+	}
+
+	role, err := is.GetRoleByName(ctx, req.TenantID, req.Name)
+	if err != nil {
+		return nil, err
+	}
+
+	return &IAMGetRoleResponse{
+		Role:      role,
+		Timestamp: time.Now(),
+	}, nil
+}
+
 func (w *iamServiceWrapper) UpdateRole(ctx context.Context, req *IAMUpdateRoleRequest) (*IAMUpdateRoleResponse, error) {
 	is, err := w.provider.GetIdentityStore(ctx)
 	if err != nil {

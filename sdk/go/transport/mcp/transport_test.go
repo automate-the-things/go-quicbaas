@@ -264,6 +264,7 @@ func TestTransport_MapToToolName(t *testing.T) {
 		// IAM Role operations
 		{"quicbaas.IAM.Role", "Create", "quicbaas_iam_role_create"},
 		{"quicbaas.IAM.Role", "Get", "quicbaas_iam_role_get"},
+		{"quicbaas.IAM.Role", "GetByName", "quicbaas_iam_role_get_by_name"},
 		{"quicbaas.IAM.Role", "Delete", "quicbaas_iam_role_delete"},
 
 		// IAM Policy operations

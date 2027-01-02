@@ -36,26 +36,27 @@ var iamTenantScopedTools = map[string]struct{}{
 	"quicbaas_iam_user_add_role_binding":    {},
 	"quicbaas_iam_user_remove_role_binding": {},
 
-	"quicbaas_iam_user_approve":    {},
-	"quicbaas_iam_user_reject":     {},
-	"quicbaas_iam_role_create":     {},
-	"quicbaas_iam_role_get":        {},
-	"quicbaas_iam_role_update":     {},
-	"quicbaas_iam_role_delete":     {},
-	"quicbaas_iam_role_list":       {},
-	"quicbaas_iam_role_reconcile":  {},
-	"quicbaas_iam_policy_create":   {},
-	"quicbaas_iam_policy_get":      {},
-	"quicbaas_iam_policy_update":   {},
-	"quicbaas_iam_policy_delete":   {},
-	"quicbaas_iam_policy_list":     {},
-	"quicbaas_iam_policy_test":     {},
-	"quicbaas_iam_policy_validate": {},
-	"quicbaas_iam_app_register":    {},
-	"quicbaas_iam_app_list":        {},
-	"quicbaas_iam_audit_query":     {},
-	"quicbaas_iam_audit_get":       {},
-	"quicbaas_iam_audit_delete":    {},
+	"quicbaas_iam_user_approve":     {},
+	"quicbaas_iam_user_reject":      {},
+	"quicbaas_iam_role_create":      {},
+	"quicbaas_iam_role_get":         {},
+	"quicbaas_iam_role_get_by_name": {},
+	"quicbaas_iam_role_update":      {},
+	"quicbaas_iam_role_delete":      {},
+	"quicbaas_iam_role_list":        {},
+	"quicbaas_iam_role_reconcile":   {},
+	"quicbaas_iam_policy_create":    {},
+	"quicbaas_iam_policy_get":       {},
+	"quicbaas_iam_policy_update":    {},
+	"quicbaas_iam_policy_delete":    {},
+	"quicbaas_iam_policy_list":      {},
+	"quicbaas_iam_policy_test":      {},
+	"quicbaas_iam_policy_validate":  {},
+	"quicbaas_iam_app_register":     {},
+	"quicbaas_iam_app_list":         {},
+	"quicbaas_iam_audit_query":      {},
+	"quicbaas_iam_audit_get":        {},
+	"quicbaas_iam_audit_delete":     {},
 
 	"quicbaas_iam_federation_createprovider": {},
 	"quicbaas_iam_federation_getprovider":    {},
@@ -184,6 +185,8 @@ func (r *ToolRegistry) executeIAMTool(ctx context.Context, name string, args map
 		return r.executeIAMRoleCreate(ctx, args)
 	case "quicbaas_iam_role_get":
 		return r.executeIAMRoleGet(ctx, args)
+	case "quicbaas_iam_role_get_by_name":
+		return r.executeIAMRoleGetByName(ctx, args)
 	case "quicbaas_iam_role_update":
 		return r.executeIAMRoleUpdate(ctx, args)
 	case "quicbaas_iam_role_delete":

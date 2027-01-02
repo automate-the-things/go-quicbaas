@@ -13,9 +13,9 @@ Every role verb requires `--tenant`.
 
 | Task | Command |
 |------|---------|
-| Create a custom role | `quicbaas iam role create <id> --name <name> [--description <text>]` (`--name` is required) |
-| Show a role | `quicbaas iam role get <id>` |
-| Rename or redescribe a role | `quicbaas iam role update <id> [--name <name>] [--description <text>]` (at least one flag) |
+| Create a custom role | `quicbaas iam role create <id> --name <name> [--description <text>] [--permissions <list>]` (`--name` is required) |
+| Show a role by ID or by name | `quicbaas iam role get <id>`, or `quicbaas iam role get --name <name>` (not both) |
+| Rename or redescribe a role, or replace its permissions | `quicbaas iam role update <id> [--name <name>] [--description <text>] [--permissions <list>]` (at least one flag) |
 | Delete a role | `quicbaas iam role delete <id>` |
 | List roles | `quicbaas iam role list` |
 | Assign a role to a user | `quicbaas iam role assign <user-id> <role-id>`, or `--user <user-id> --role <role-id>` |
@@ -27,8 +27,9 @@ quicbaas iam role create team-lead --tenant acme-corp --name "Team Lead"
 quicbaas iam role assign user_abc123 team-lead --tenant acme-corp
 ```
 
-The CLI has no verb to grant or revoke individual permissions on a role; ABAC
-rules are managed with `quicbaas iam policy`.
+`--permissions` takes a comma-separated list and sets the role's whole list. The
+CLI has no verb to grant or revoke individual permissions on a role; ABAC rules
+are managed with `quicbaas iam policy`.
 
 ## Policies
 

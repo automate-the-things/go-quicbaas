@@ -158,6 +158,15 @@ type IAMService interface {
 	//   - error: ErrNotFound, ErrUnauthorized, ErrTimeout
 	GetRole(ctx context.Context, req *IAMGetRoleRequest) (*IAMGetRoleResponse, error)
 
+	// GetRoleByName retrieves a role by its name within one tenant.
+	// Parameters:
+	//   - ctx: Request context with timeout and metadata
+	//   - req: Get role by name request with tenant ID and role name
+	// Returns:
+	//   - IAMGetRoleResponse: Contains role and timestamp
+	//   - error: ErrNotFound, ErrUnauthorized, ErrTimeout
+	GetRoleByName(ctx context.Context, req *IAMGetRoleByNameRequest) (*IAMGetRoleResponse, error)
+
 	// UpdateRole updates an existing role.
 	// Parameters:
 	//   - ctx: Request context with timeout and metadata

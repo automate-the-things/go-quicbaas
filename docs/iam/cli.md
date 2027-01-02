@@ -70,11 +70,20 @@ and [go-qrdb roles](https://github.com/automate-the-things/go-qrdb/blob/main/doc
 
 | Verb | Flags |
 |------|-------|
-| `role create <id>` | `--name` (required), `--description` |
-| `role get <id>`, `role delete <id>`, `role list` | |
-| `role update <id>` | `--name`, `--description`; at least one is required |
+| `role create <id>` | `--name` (required), `--description` (the role record stores neither: the role's name is its ID until `role update --name` changes it), `--permissions a,b` (permissions the role grants) |
+| `role get <id>`, `role get --name <name>` | `--name` looks the role up by its name in the tenant; give an ID or `--name`, not both |
+| `role delete <id>`, `role list` | |
+| `role update <id>` | `--name` (renames the role; its ID stays), `--description` (not stored), `--permissions a,b` (replaces the current list; an empty `--permissions=` is refused as invalid input, because the flag cannot empty a role's permissions); at least one is required |
 | `role reconcile` | Reconcile the built-in roles onto this build's definitions |
 | `role assign [<user-id> <role-id>]`, `role revoke [<user-id> <role-id>]` | Positional arguments, or `--user` and `--role` |
+
+```bash
+quicbaas iam role get --name auditor --tenant acme-corp
+quicbaas iam role update auditor --tenant acme-corp --name senior-auditor --permissions users:read,roles:read
+```
+
+`role get --name` reports a name that only another tenant's role holds as not found, like a name no role
+holds. gRPC and Unix refuse role administration, this lookup included.
 
 ## app
 

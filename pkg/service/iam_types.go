@@ -435,6 +435,15 @@ type IAMGetRoleRequest struct {
 	RoleID string `json:"role_id"`
 }
 
+// IAMGetRoleByNameRequest requests a role by its name within one tenant.
+type IAMGetRoleByNameRequest struct {
+	// TenantID is the owning tenant
+	TenantID string `json:"tenant_id"`
+
+	// Name is the role name
+	Name string `json:"name"`
+}
+
 // IAMGetRoleResponse returns a role.
 type IAMGetRoleResponse struct {
 	// Role is the requested role

@@ -71,7 +71,8 @@ func iamTenantScopedHandlers(h *IAMHandler) map[string]http.HandlerFunc {
 		"SimulatePolicy": h.SimulatePolicy, "GetEffectivePermissions": h.GetEffectivePermissions,
 
 		"ListRoles": h.ListRoles, "CreateRole": h.CreateRole, "GetRole": h.GetRole,
-		"UpdateRole": h.UpdateRole, "DeleteRole": h.DeleteRole, "ReconcileRoles": h.ReconcileRoles,
+		"GetRoleByName": h.GetRoleByName,
+		"UpdateRole":    h.UpdateRole, "DeleteRole": h.DeleteRole, "ReconcileRoles": h.ReconcileRoles,
 
 		"CreateSession": h.CreateSession, "ListUserSessions": h.ListUserSessions,
 		"RevokeAllUserSessions": h.RevokeAllUserSessions,
@@ -94,7 +95,7 @@ func TestIAMHandlers_RefuseANamedTenantThatIsNotTheCaller(t *testing.T) {
 			t.Run(name+"/"+refusal.name, func(t *testing.T) {
 				rctx := chi.NewRouteContext()
 				for _, param := range []string{"user_id", "app_id", "provider_id", "role_id",
-					"policy_id", "consent_id", "export_id", "request_id", "method", "challenge_id", "enrollment_id"} {
+					"policy_id", "consent_id", "export_id", "request_id", "method", "challenge_id", "enrollment_id", "name"} {
 					rctx.URLParams.Add(param, "x-1")
 				}
 				rctx.URLParams.Add("tenant_id", "tenant-b")

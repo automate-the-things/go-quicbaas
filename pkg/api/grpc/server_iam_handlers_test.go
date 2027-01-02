@@ -151,6 +151,14 @@ func (m *mockIAMService) GetRole(ctx context.Context, tenantID, roleID string) (
 	return args.Get(0).(*iam.Role), args.Error(1)
 }
 
+func (m *mockIAMService) GetRoleByName(ctx context.Context, tenantID, name string) (*iam.Role, error) {
+	args := m.Called(ctx, tenantID, name)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*iam.Role), args.Error(1)
+}
+
 func (m *mockIAMService) UpdateRole(ctx context.Context, role *iam.Role) (*iam.Role, error) {
 	args := m.Called(ctx, role)
 	if args.Get(0) == nil {
@@ -758,6 +766,20 @@ func TestIAMServer_GetRole_Success(t *testing.T) {
 	svc.AssertExpectations(t)
 }
 
+func TestIAMServer_GetRoleByName_Success(t *testing.T) {
+	srv, svc := newTestIAMServer(t)
+
+	svc.On("GetRoleByName", mock.Anything, "t1", "ops").
+		Return(&iam.Role{ID: "r1", TenantID: "t1", Name: "ops"}, nil)
+
+	resp, err := srv.GetRoleByName(callerContext("t1"), &iampb.GetRoleByNameRequest{TenantId: "t1", Name: "ops"})
+
+	require.NoError(t, err)
+	assert.Equal(t, "r1", resp.Id)
+	assert.Equal(t, "ops", resp.Name)
+	svc.AssertExpectations(t)
+}
+
 func TestIAMServer_UpdateRole_Success(t *testing.T) {
 	srv, svc := newTestIAMServer(t)
 
@@ -967,6 +989,14 @@ func TestIAMServer_MissingRequiredField(t *testing.T) {
 		}},
 		{"GetRole/role_id", func(ctx context.Context, s *IAMServer) error {
 			_, err := s.GetRole(ctx, &iampb.GetRoleRequest{TenantId: "t1"})
+			return err
+		}},
+		{"GetRoleByName/tenant_id", func(ctx context.Context, s *IAMServer) error {
+			_, err := s.GetRoleByName(ctx, &iampb.GetRoleByNameRequest{Name: "ops"})
+			return err
+		}},
+		{"GetRoleByName/name", func(ctx context.Context, s *IAMServer) error {
+			_, err := s.GetRoleByName(ctx, &iampb.GetRoleByNameRequest{TenantId: "t1"})
 			return err
 		}},
 		{"UpdateRole/tenant_id", func(ctx context.Context, s *IAMServer) error {

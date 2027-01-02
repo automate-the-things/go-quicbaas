@@ -84,6 +84,16 @@ type CLIOps struct {
 	// so the transports that refuse a system admin acting for another tenant
 	// must refuse them.
 	SystemAdminWrites bool
+	// ExistingName names an object every tenant has from the start. Where
+	// the create is refused, the tenant admin looks it up by that name, so
+	// GetByName runs on those transports too. A kind may leave it empty
+	// only when a new tenant holds no such object: a new tenant has no
+	// policy of its own, so the policy kind leaves it empty.
+	ExistingName string
+	// ExistingNameRefused lists the transports that must refuse that lookup
+	// to the tenant admin as FORBIDDEN. On every other transport it must
+	// return the object.
+	ExistingNameRefused []cli.Transport
 }
 
 // SDKOps calls a kind's verbs through sdk/go. Requests and results are
@@ -136,7 +146,7 @@ type Kind struct {
 }
 
 // Kinds is the iac-contract table.
-var Kinds = []Kind{policyKind, projectKind}
+var Kinds = []Kind{policyKind, projectKind, roleKind}
 
 // readPath returns f's read path.
 func (f Field) readPath() string {

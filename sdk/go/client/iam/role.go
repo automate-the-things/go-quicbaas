@@ -253,6 +253,12 @@ type RoleClient interface {
 	// Get retrieves a role by ID.
 	Get(ctx context.Context, tenantID, roleID string) (*Role, error)
 
+	// GetByName retrieves a role by its name within one tenant. A name held
+	// only by another tenant's role is not found, as a name no role holds. A
+	// reply that carries no role is an internal error, never not found, so a
+	// caller that creates what it does not find creates no second role.
+	GetByName(ctx context.Context, tenantID, name string) (*Role, error)
+
 	// Update updates a role.
 	Update(ctx context.Context, tenantID, roleID string, req *UpdateRoleRequest) (*Role, error)
 
@@ -381,6 +387,11 @@ type getRoleRequest struct {
 	RoleID   string `json:"role_id"`
 }
 
+type getRoleByNameRequest struct {
+	TenantID string `json:"tenant_id"`
+	Name     string `json:"name"`
+}
+
 type updateRoleRequestInternal struct {
 	TenantID string             `json:"tenant_id"`
 	RoleID   string             `json:"role_id"`
@@ -477,6 +488,43 @@ func (c *roleClient) Get(ctx context.Context, tenantID, roleID string) (*Role, e
 	role, ok := convertToRole(resp)
 	if !ok {
 		return nil, errors.NewInternal("iam.role.Get", "invalid response type")
+	}
+
+	return role, nil
+}
+
+// GetByName retrieves a role by its name within one tenant.
+func (c *roleClient) GetByName(ctx context.Context, tenantID, name string) (*Role, error) {
+	if tenantID == "" {
+		return nil, errors.NewInvalidInput("iam.role.GetByName", "tenant ID is required")
+	}
+
+	if name == "" {
+		return nil, errors.NewInvalidInput("iam.role.GetByName", "role name is required")
+	}
+
+	if ctx == nil {
+		return nil, errors.NewInvalidInput("iam.role.GetByName", "context is required")
+	}
+
+	resp, err := c.transport.Request(ctx, roleServiceName, "GetByName", &getRoleByNameRequest{
+		TenantID: tenantID,
+		Name:     name,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if resp == nil {
+		return nil, errors.NewInternal("iam.role.GetByName", "nil response from server")
+	}
+
+	role, ok := convertToRole(resp)
+	if !ok {
+		return nil, errors.NewInternal("iam.role.GetByName", "invalid response type")
+	}
+	if role == nil || role.ID == "" {
+		return nil, errors.NewInternal("iam.role.GetByName", "response carries no role ID")
 	}
 
 	return role, nil

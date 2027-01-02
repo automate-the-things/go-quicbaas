@@ -41,6 +41,7 @@ const (
 	IAMService_ActivatePIV_FullMethodName               = "/quicbaas.iam.v1.IAMService/ActivatePIV"
 	IAMService_CreateRole_FullMethodName                = "/quicbaas.iam.v1.IAMService/CreateRole"
 	IAMService_GetRole_FullMethodName                   = "/quicbaas.iam.v1.IAMService/GetRole"
+	IAMService_GetRoleByName_FullMethodName             = "/quicbaas.iam.v1.IAMService/GetRoleByName"
 	IAMService_UpdateRole_FullMethodName                = "/quicbaas.iam.v1.IAMService/UpdateRole"
 	IAMService_DeleteRole_FullMethodName                = "/quicbaas.iam.v1.IAMService/DeleteRole"
 	IAMService_ListRoles_FullMethodName                 = "/quicbaas.iam.v1.IAMService/ListRoles"
@@ -140,6 +141,8 @@ type IAMServiceClient interface {
 	// Role management
 	CreateRole(ctx context.Context, in *CreateRoleRequest, opts ...grpc.CallOption) (*Role, error)
 	GetRole(ctx context.Context, in *GetRoleRequest, opts ...grpc.CallOption) (*Role, error)
+	// GetRoleByName reads a role by its name within one tenant.
+	GetRoleByName(ctx context.Context, in *GetRoleByNameRequest, opts ...grpc.CallOption) (*Role, error)
 	UpdateRole(ctx context.Context, in *UpdateRoleRequest, opts ...grpc.CallOption) (*Role, error)
 	DeleteRole(ctx context.Context, in *DeleteRoleRequest, opts ...grpc.CallOption) (*DeleteRoleResponse, error)
 	ListRoles(ctx context.Context, in *ListRolesRequest, opts ...grpc.CallOption) (*ListRolesResponse, error)
@@ -456,6 +459,16 @@ func (c *iAMServiceClient) GetRole(ctx context.Context, in *GetRoleRequest, opts
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Role)
 	err := c.cc.Invoke(ctx, IAMService_GetRole_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *iAMServiceClient) GetRoleByName(ctx context.Context, in *GetRoleByNameRequest, opts ...grpc.CallOption) (*Role, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(Role)
+	err := c.cc.Invoke(ctx, IAMService_GetRoleByName_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -937,6 +950,8 @@ type IAMServiceServer interface {
 	// Role management
 	CreateRole(context.Context, *CreateRoleRequest) (*Role, error)
 	GetRole(context.Context, *GetRoleRequest) (*Role, error)
+	// GetRoleByName reads a role by its name within one tenant.
+	GetRoleByName(context.Context, *GetRoleByNameRequest) (*Role, error)
 	UpdateRole(context.Context, *UpdateRoleRequest) (*Role, error)
 	DeleteRole(context.Context, *DeleteRoleRequest) (*DeleteRoleResponse, error)
 	ListRoles(context.Context, *ListRolesRequest) (*ListRolesResponse, error)
@@ -1103,6 +1118,9 @@ func (UnimplementedIAMServiceServer) CreateRole(context.Context, *CreateRoleRequ
 }
 func (UnimplementedIAMServiceServer) GetRole(context.Context, *GetRoleRequest) (*Role, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetRole not implemented")
+}
+func (UnimplementedIAMServiceServer) GetRoleByName(context.Context, *GetRoleByNameRequest) (*Role, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetRoleByName not implemented")
 }
 func (UnimplementedIAMServiceServer) UpdateRole(context.Context, *UpdateRoleRequest) (*Role, error) {
 	return nil, status.Error(codes.Unimplemented, "method UpdateRole not implemented")
@@ -1642,6 +1660,24 @@ func _IAMService_GetRole_Handler(srv interface{}, ctx context.Context, dec func(
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(IAMServiceServer).GetRole(ctx, req.(*GetRoleRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _IAMService_GetRoleByName_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetRoleByNameRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(IAMServiceServer).GetRoleByName(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: IAMService_GetRoleByName_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(IAMServiceServer).GetRoleByName(ctx, req.(*GetRoleByNameRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2496,6 +2532,10 @@ var IAMService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "GetRole",
 			Handler:    _IAMService_GetRole_Handler,
+		},
+		{
+			MethodName: "GetRoleByName",
+			Handler:    _IAMService_GetRoleByName_Handler,
 		},
 		{
 			MethodName: "UpdateRole",

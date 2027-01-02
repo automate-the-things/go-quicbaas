@@ -16,9 +16,11 @@ package embedded
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
+	"github.com/jeremyhahn/go-quicbaas/pkg/tenantctx"
 	iamsdk "github.com/jeremyhahn/go-quicbaas/sdk/go/client/iam"
 )
 
@@ -43,10 +45,32 @@ type driftingRoleStorage struct {
 
 	// tenants records the tenant IDs reconciliation was asked to converge.
 	tenants []string
+
+	// nameLookups records the tenant IDs a role was looked up by name in.
+	nameLookups []string
+
+	// nameLookupCallers records the tenant each of those lookups' context was
+	// bound to.
+	nameLookupCallers []string
 }
 
 func (s *driftingRoleStorage) GetRole(ctx context.Context, tenantID, roleID string) (*iam.Role, error) {
 	role, err := s.RoleStorage.GetRole(ctx, tenantID, roleID)
+	if err != nil {
+		return nil, err
+	}
+	role.RetiredPermissions = s.retired
+	return role, nil
+}
+
+func (s *driftingRoleStorage) GetRoleByName(ctx context.Context, tenantID, name string) (*iam.Role, error) {
+	s.nameLookups = append(s.nameLookups, tenantID)
+	caller, err := tenantctx.FromContext(ctx, "test.GetRoleByName")
+	if err != nil {
+		return nil, err
+	}
+	s.nameLookupCallers = append(s.nameLookupCallers, caller)
+	role, err := s.RoleStorage.GetRoleByName(ctx, tenantID, name)
 	if err != nil {
 		return nil, err
 	}
@@ -296,6 +320,138 @@ func TestHandleIAMRoleReadsCarryRetiredPermissions(t *testing.T) {
 			t.Fatal("expected an error for an unknown role")
 		}
 	})
+
+	t.Run("get by name", func(t *testing.T) {
+		out, err := handleIAMRoleGetByName(tenantctx.WithTenant(ctx, "t-1"), svc, &embeddedGetRoleByNameEnvelope{TenantID: "t-1", Name: "auditor"})
+		if err != nil {
+			t.Fatalf("handleIAMRoleGetByName failed: %v", err)
+		}
+		got, ok := out.(*iamsdk.Role)
+		if !ok {
+			t.Fatalf("expected *iamsdk.Role, got %T", out)
+		}
+		if got.ID != role.ID || got.Name != "auditor" {
+			t.Errorf("expected role %s named auditor, got %s named %q", role.ID, got.ID, got.Name)
+		}
+		if len(got.RetiredPermissions) != 1 || got.RetiredPermissions[0] != "legacy:read" {
+			t.Errorf("expected retired [legacy:read], got %v", got.RetiredPermissions)
+		}
+	})
+
+	t.Run("get by name of another tenant's role is not found, as an unknown name", func(t *testing.T) {
+		if _, err := store.CreateRole(ctx, "t-2", iam.CreateRoleOptions{
+			Name:        "globex-only",
+			Permissions: []string{"audit:read"},
+		}); err != nil {
+			t.Fatalf("CreateRole failed: %v", err)
+		}
+		_, otherErr := handleIAMRoleGetByName(tenantctx.WithTenant(ctx, "t-1"), svc, &embeddedGetRoleByNameEnvelope{TenantID: "t-1", Name: "globex-only"})
+		if otherErr == nil {
+			t.Fatal("expected an error for another tenant's role name")
+		}
+		_, missingErr := handleIAMRoleGetByName(tenantctx.WithTenant(ctx, "t-1"), svc, &embeddedGetRoleByNameEnvelope{TenantID: "t-1", Name: "nobody"})
+		if missingErr == nil {
+			t.Fatal("expected an error for an unknown role name")
+		}
+		other := strings.ReplaceAll(otherErr.Error(), "globex-only", "NAME")
+		missing := strings.ReplaceAll(missingErr.Error(), "nobody", "NAME")
+		if other != missing {
+			t.Errorf("another tenant's role and a missing role answer differently: %q vs %q", other, missing)
+		}
+	})
+}
+
+// TestIAMRoleGetByName_TenantBinding: a tenant caller looks a role up by name
+// in its own tenant only, and naming another tenant is refused before the store
+// is read. A system-tenant caller that names a tenant acts in that tenant, and
+// so does the in-process host, whose calls are bound to the system tenant when
+// their context names none.
+func TestIAMRoleGetByName_TenantBinding(t *testing.T) {
+	const method = "quicbaas.IAM.Role"
+	setup := func(t *testing.T) (*driftingRoleStorage, *Transport, map[string]string) {
+		t.Helper()
+		roles := &driftingRoleStorage{}
+		svc, store := newReconcilingIAMTestService(roles)
+		ids := map[string]string{}
+		for _, tenant := range []string{"t-a", "t-b", tenantctx.SystemTenantID} {
+			role, err := store.CreateRole(context.Background(), tenant, iam.CreateRoleOptions{
+				Name:        "auditor",
+				Permissions: []string{"audit:read"},
+			})
+			if err != nil {
+				t.Fatalf("CreateRole in %s failed: %v", tenant, err)
+			}
+			ids[tenant] = role.ID
+		}
+		roles.nameLookups = nil
+		return roles, mustNewTransport(t, svc), ids
+	}
+	lookup := func(ctx context.Context, tr *Transport, tenant string) (interface{}, error) {
+		return tr.Request(ctx, method, "GetByName", &embeddedGetRoleByNameEnvelope{TenantID: tenant, Name: "auditor"})
+	}
+
+	for _, tc := range []struct {
+		name      string
+		ctx       context.Context
+		requested string
+		want      string
+	}{
+		{"a tenant caller names its own tenant", tenantctx.WithTenant(context.Background(), "t-a"), "t-a", "t-a"},
+		{"a tenant caller names no tenant", tenantctx.WithTenant(context.Background(), "t-a"), "", "t-a"},
+		{"an unbound host call acts for the system tenant", context.Background(), tenantctx.SystemTenantID, tenantctx.SystemTenantID},
+		{"an unbound host call names a tenant", context.Background(), "t-b", "t-b"},
+		{"a system tenant caller names a tenant", tenantctx.WithTenant(context.Background(), tenantctx.SystemTenantID), "t-b", "t-b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			roles, tr, ids := setup(t)
+			out, err := lookup(tc.ctx, tr, tc.requested)
+			if err != nil {
+				t.Fatalf("lookup failed: %v", err)
+			}
+			got, ok := out.(*iamsdk.Role)
+			if !ok {
+				t.Fatalf("expected *iamsdk.Role, got %T", out)
+			}
+			if got.ID != ids[tc.want] {
+				t.Errorf("expected the role of %s (%s), got %s", tc.want, ids[tc.want], got.ID)
+			}
+			if len(roles.nameLookups) != 1 || roles.nameLookups[0] != tc.want {
+				t.Errorf("expected one lookup in %s, got %v", tc.want, roles.nameLookups)
+			}
+			if len(roles.nameLookupCallers) != 1 || roles.nameLookupCallers[0] != tc.want {
+				t.Errorf("expected the lookup bound to %s, got %v", tc.want, roles.nameLookupCallers)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name   string
+		ctx    context.Context
+		caller string
+	}{
+		{"a tenant caller names another tenant", tenantctx.WithTenant(context.Background(), "t-a"), "t-a"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			roles, tr, _ := setup(t)
+			out, err := lookup(tc.ctx, tr, "t-b")
+			var cross *tenantctx.CrossTenantError
+			if !errors.As(err, &cross) {
+				t.Fatalf("expected a CrossTenantError, got %v (reply %v)", err, out)
+			}
+			if cross.CallerTenant != tc.caller || cross.TargetTenant != "t-b" {
+				t.Errorf("expected %s refused for t-b, got %+v", tc.caller, cross)
+			}
+			if len(roles.nameLookups) != 0 {
+				t.Errorf("the store was read in %v", roles.nameLookups)
+			}
+		})
+	}
+}
+
+// embeddedGetRoleByNameEnvelope mirrors the SDK client's internal get-by-name wrapper.
+type embeddedGetRoleByNameEnvelope struct {
+	TenantID string
+	Name     string
 }
 
 // embeddedGetRoleEnvelope mirrors the SDK client's internal get/delete wrapper.

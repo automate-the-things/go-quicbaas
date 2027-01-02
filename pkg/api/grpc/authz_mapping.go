@@ -160,11 +160,12 @@ var publicGRPCMethods = map[string]bool{
 // tests reads this map: refusal comes from the method being unmapped.
 var iamServiceRefusedMethods = map[string]string{
 	// Role administration on IAMService.
-	"/quicbaas.iam.v1.IAMService/CreateRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
-	"/quicbaas.iam.v1.IAMService/GetRole":    "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
-	"/quicbaas.iam.v1.IAMService/UpdateRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
-	"/quicbaas.iam.v1.IAMService/DeleteRole": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
-	"/quicbaas.iam.v1.IAMService/ListRoles":  "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.IAMService/CreateRole":    "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.IAMService/GetRole":       "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.IAMService/GetRoleByName": "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.IAMService/UpdateRole":    "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.IAMService/DeleteRole":    "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
+	"/quicbaas.iam.v1.IAMService/ListRoles":     "no gRPC grant is defined for role administration on IAMService; mapping one is a new gRPC capability awaiting an owner decision",
 
 	// Role assignment.
 	"/quicbaas.iam.v1.IAMService/AssignRole": "role assignment awaits an owner decision on its grant",

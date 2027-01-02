@@ -291,6 +291,113 @@ func TestRoleClient_Get(t *testing.T) {
 	})
 }
 
+func TestRoleClient_GetByName(t *testing.T) {
+	t.Run("success", func(t *testing.T) {
+		mt := &mockTransport{
+			requestFunc: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+				if service != "quicbaas.IAM.Role" {
+					t.Errorf("expected service quicbaas.IAM.Role, got %s", service)
+				}
+				if method != "GetByName" {
+					t.Errorf("expected method GetByName, got %s", method)
+				}
+				getReq, ok := req.(*getRoleByNameRequest)
+				if !ok {
+					t.Fatalf("expected getRoleByNameRequest, got %T", req)
+				}
+				if getReq.TenantID != "tenant-123" {
+					t.Errorf("expected tenant ID tenant-123, got %s", getReq.TenantID)
+				}
+				if getReq.Name != "ops" {
+					t.Errorf("expected name ops, got %s", getReq.Name)
+				}
+				return &Role{ID: "role-123", TenantID: "tenant-123", Name: "ops"}, nil
+			},
+		}
+
+		role, err := NewRoleClient(mt).GetByName(context.Background(), "tenant-123", "ops")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if role.ID != "role-123" || role.Name != "ops" {
+			t.Errorf("expected role-123 named ops, got %s named %s", role.ID, role.Name)
+		}
+	})
+
+	refusingTransport := func(t *testing.T) *mockTransport {
+		return &mockTransport{
+			requestFunc: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+				t.Errorf("transport called with %s/%s", service, method)
+				return nil, nil
+			},
+		}
+	}
+
+	t.Run("nil context", func(t *testing.T) {
+		_, err := NewRoleClient(refusingTransport(t)).GetByName(nil, "tenant-123", "ops")
+		if !errors.IsInvalidInput(err) {
+			t.Errorf("expected invalid input error, got %v", err)
+		}
+	})
+
+	t.Run("empty tenant ID", func(t *testing.T) {
+		_, err := NewRoleClient(refusingTransport(t)).GetByName(context.Background(), "", "ops")
+		if !errors.IsInvalidInput(err) {
+			t.Errorf("expected invalid input error, got %v", err)
+		}
+	})
+
+	t.Run("empty name", func(t *testing.T) {
+		_, err := NewRoleClient(refusingTransport(t)).GetByName(context.Background(), "tenant-123", "")
+		if !errors.IsInvalidInput(err) {
+			t.Errorf("expected invalid input error, got %v", err)
+		}
+	})
+
+	t.Run("not found from the server", func(t *testing.T) {
+		notFound := errors.NewNotFound("iam.role", "role not found")
+		mt := &mockTransport{
+			requestFunc: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+				return nil, notFound
+			},
+		}
+
+		_, err := NewRoleClient(mt).GetByName(context.Background(), "tenant-123", "nonexistent")
+		if err != error(notFound) {
+			t.Errorf("expected the transport's error unchanged, got %v", err)
+		}
+		if !errors.IsNotFound(err) {
+			t.Errorf("expected not found error, got %v", err)
+		}
+	})
+
+	// A reply without a role is not a missing role: a caller that creates
+	// what it does not find would create a second one.
+	for name, resp := range map[string]interface{}{
+		"empty reply":              nil,
+		"nil role":                 (*Role)(nil),
+		"role without ID":          &Role{TenantID: "tenant-123", Name: "ops"},
+		"object without ID":        map[string]interface{}{"name": "ops"},
+		"nested object without ID": map[string]interface{}{"role": map[string]interface{}{"name": "ops"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mt := &mockTransport{
+				requestFunc: func(ctx context.Context, service, method string, req interface{}) (interface{}, error) {
+					return resp, nil
+				},
+			}
+
+			role, err := NewRoleClient(mt).GetByName(context.Background(), "tenant-123", "ops")
+			if errors.Code(err) != errors.CodeInternal {
+				t.Errorf("expected internal error, got %v", err)
+			}
+			if role != nil {
+				t.Errorf("expected no role, got %+v", role)
+			}
+		})
+	}
+}
+
 func TestRoleClient_Update(t *testing.T) {
 	t.Run("success", func(t *testing.T) {
 		mt := &mockTransport{

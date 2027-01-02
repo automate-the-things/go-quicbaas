@@ -53,15 +53,21 @@ func (h *IAMHandler) roleBindingTarget(w http.ResponseWriter, r *http.Request) (
 }
 
 // roleBindingRoleParam returns the {role} route parameter decoded exactly
-// once. chi routes on the escaped path when the URL has one (an escaped "/"
-// in a role ID sets RawPath), so the parameter is still escaped there and is
-// unescaped here; otherwise chi already matched the decoded path.
+// once (see decodedURLParam).
 func roleBindingRoleParam(r *http.Request) (string, bool) {
-	role := chi.URLParam(r, "role")
+	return decodedURLParam(r, "role")
+}
+
+// decodedURLParam returns the named route parameter decoded exactly once.
+// chi routes on the escaped path when the URL has one (an escaped "/" in a
+// parameter sets RawPath), so the parameter is still escaped there and is
+// unescaped here; otherwise chi already matched the decoded path.
+func decodedURLParam(r *http.Request, param string) (string, bool) {
+	value := chi.URLParam(r, param)
 	if r.URL.RawPath == "" {
-		return role, true
+		return value, true
 	}
-	decoded, err := url.PathUnescape(role)
+	decoded, err := url.PathUnescape(value)
 	if err != nil {
 		return "", false
 	}

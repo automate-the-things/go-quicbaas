@@ -16,6 +16,8 @@
 package rest
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -23,6 +25,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/iam"
 )
 
 // TestListRoles tests the ListRoles handler.
@@ -320,6 +325,90 @@ func TestGetRole(t *testing.T) {
 
 		assert.Equal(t, http.StatusInternalServerError, w.Code)
 		assert.Contains(t, w.Body.String(), "identity store not available")
+	})
+}
+
+// TestGetRoleByName reads a role by its name through the chi router: the
+// caller's own role is found, and another tenant's role name answers exactly
+// as a name that does not exist, naming neither that tenant nor its role.
+func TestGetRoleByName(t *testing.T) {
+	server, _, memStorage, handler, cleanup := setupIAMTestServer(t)
+	t.Cleanup(cleanup)
+	ctx := context.Background()
+	require.NoError(t, memStorage.CreateTenant(ctx, &iam.Tenant{ID: "acme", Name: "Acme"}))
+	require.NoError(t, memStorage.CreateTenant(ctx, &iam.Tenant{ID: "globex", Name: "Globex"}))
+	require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-acme", TenantID: "acme", Name: "acme-ops"}))
+	require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-globex", TenantID: "globex", Name: "globex-ops"}))
+	require.NoError(t, memStorage.CreateRole(ctx, &iam.Role{ID: "role-slash", TenantID: "acme", Name: "ops/read"}))
+
+	router := chi.NewRouter()
+	router.Route("/api/v1/tenants/{tenant_id}/roles", func(r chi.Router) {
+		r.Get("/by-name/{name}", func(w http.ResponseWriter, r *http.Request) {
+			handler.GetRoleByName(w, withRoleAssignCallerIn(server, r, "acme"))
+		})
+		r.Get("/{role_id}", func(w http.ResponseWriter, r *http.Request) {
+			handler.GetRole(w, withRoleAssignCallerIn(server, r, "acme"))
+		})
+	})
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/tenants/acme/roles/by-name/"+path, nil))
+		return w
+	}
+	type errorBody struct {
+		Error            string `json:"error"`
+		ErrorDescription string `json:"error_description"`
+	}
+	refusal := func(t *testing.T, w *httptest.ResponseRecorder, asked string) errorBody {
+		t.Helper()
+		require.Equal(t, http.StatusNotFound, w.Code, "body: %s", w.Body.String())
+		body := w.Body.String()
+		assert.NotContains(t, strings.ReplaceAll(body, asked, "<name>"), "globex")
+		assert.NotContains(t, body, "role-globex")
+		var e errorBody
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &e))
+		e.Error = strings.ReplaceAll(e.Error, asked, "<name>")
+		e.ErrorDescription = strings.ReplaceAll(e.ErrorDescription, asked, "<name>")
+		return e
+	}
+
+	t.Run("own role", func(t *testing.T) {
+		w := get("acme-ops")
+		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+		var role iam.Role
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &role))
+		assert.Equal(t, "role-acme", role.ID)
+		assert.Equal(t, "acme-ops", role.Name)
+	})
+
+	t.Run("other tenant's role answers as a missing one", func(t *testing.T) {
+		other := refusal(t, get("globex-ops"), "globex-ops")
+		missing := refusal(t, get("no-such-role"), "no-such-role")
+		assert.NotEmpty(t, missing.Error)
+		assert.Equal(t, missing, other)
+	})
+
+	t.Run("escaped slash in the name", func(t *testing.T) {
+		w := get("ops%2Fread")
+		require.Equal(t, http.StatusOK, w.Code, "body: %s", w.Body.String())
+		var role iam.Role
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &role))
+		assert.Equal(t, "role-slash", role.ID)
+	})
+
+	t.Run("empty name", func(t *testing.T) {
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("tenant_id", "acme")
+		rctx.URLParams.Add("name", "")
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/tenants/acme/roles/by-name/", nil)
+		req = withRoleAssignCallerIn(server, req, "acme")
+		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+		w := httptest.NewRecorder()
+
+		handler.GetRoleByName(w, req)
+
+		assert.Equal(t, http.StatusBadRequest, w.Code, "body: %s", w.Body.String())
+		assert.Contains(t, w.Body.String(), "role name is required")
 	})
 }
 

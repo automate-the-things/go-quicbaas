@@ -1844,11 +1844,19 @@ func TestIAMRoleDeleteCommand_FactoryError(t *testing.T) {
 		return nil, errors.New(errors.ErrUnavailable, "test", "connection failed")
 	}
 
+	// Without a tenant or without --yes the command returns before it
+	// reaches the factory.
+	origForce, origTenant := iamForce, globalTenantID
+	defer func() { iamForce, globalTenantID = origForce, origTenant }()
+	iamForce = true
+	globalTenantID = "tenant_test"
+
 	cmd := newIAMRoleDeleteCommand()
 	iamRoleID = "role_test123"
 
 	err := runIAMRoleDeleteCommand(cmd, []string{"role_test123"})
 	assert.Error(t, err)
+	assert.ErrorContains(t, err, "connection failed")
 }
 
 func TestIAMRoleListCommand_FactoryError(t *testing.T) {

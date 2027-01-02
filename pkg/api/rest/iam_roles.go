@@ -251,6 +251,62 @@ func (h *IAMHandler) GetRole(w http.ResponseWriter, r *http.Request) {
 	RespondJSON(w, r, http.StatusOK, role)
 }
 
+// GetRoleByName handles GET /api/v1/tenants/{tenant_id}/roles/by-name/{name} -
+// Get a role by its name within the tenant. A name held by another tenant's
+// role answers as a name that does not exist.
+func (h *IAMHandler) GetRoleByName(w http.ResponseWriter, r *http.Request) {
+	tenantID := chi.URLParam(r, "tenant_id")
+	if tenantID == "" {
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, "tenant ID is required"))
+		return
+	}
+	ctx, tenantID, ok := h.server.urlTenant(w, r, "rest.IAM", "tenant_id")
+	if !ok {
+		return
+	}
+
+	name, ok := decodedURLParam(r, "name")
+	if !ok {
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, "role name is not a valid path segment"))
+		return
+	}
+	if name == "" {
+		RespondIAMError(w, r, http.StatusBadRequest,
+			NewIAMAPIError(ErrBadRequest, "role name is required"))
+		return
+	}
+
+	identityStore, ok := h.server.service.(interface {
+		GetIdentityStore(ctx context.Context) (*iam.IdentityStore, error)
+	})
+	if !ok {
+		RespondIAMError(w, r, http.StatusInternalServerError,
+			NewIAMAPIError(ErrInternalError, "identity store not available"))
+		return
+	}
+
+	store, err := identityStore.GetIdentityStore(ctx)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+	if store == nil {
+		RespondIAMError(w, r, http.StatusInternalServerError,
+			NewIAMAPIError(ErrInternalError, "identity store not initialized"))
+		return
+	}
+
+	role, err := store.GetRoleByName(ctx, tenantID, name)
+	if err != nil {
+		h.server.handleServiceError(w, r, err)
+		return
+	}
+
+	RespondJSON(w, r, http.StatusOK, role)
+}
+
 // UpdateRole handles PUT /api/v1/tenants/{tenant_id}/roles/{role_id} - Update a role.
 func (h *IAMHandler) UpdateRole(w http.ResponseWriter, r *http.Request) {
 	tenantID := chi.URLParam(r, "tenant_id")

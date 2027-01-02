@@ -450,6 +450,52 @@ func TestIAMServiceWrapper_GetRole_IdentityStoreUnavailable(t *testing.T) {
 	assert.Nil(t, resp)
 }
 
+func TestIAMServiceWrapper_GetRoleByName_IdentityStoreUnavailable(t *testing.T) {
+	provider := &mockIAMServiceProvider{identityStore: nil}
+	wrapper := &iamServiceWrapper{provider: provider}
+
+	resp, err := wrapper.GetRoleByName(context.Background(), &IAMGetRoleByNameRequest{
+		TenantID: "t-1",
+		Name:     "ops",
+	})
+
+	require.Error(t, err)
+	assert.True(t, dberrors.Is(err, dberrors.ErrUnavailable), "want ErrUnavailable, got %v", err)
+	assert.Nil(t, resp)
+}
+
+func TestIAMServiceWrapper_GetRoleByName_FindsTheRole(t *testing.T) {
+	store, _ := newRoleTestIdentityStore()
+	ctx := context.Background()
+
+	role, err := store.CreateRole(ctx, "t-1", iam.CreateRoleOptions{Name: "ops"})
+	require.NoError(t, err)
+
+	wrapper := &iamServiceWrapper{provider: &mockIAMServiceProvider{identityStore: store}}
+	resp, err := wrapper.GetRoleByName(ctx, &IAMGetRoleByNameRequest{TenantID: "t-1", Name: "ops"})
+
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.NotNil(t, resp.Role)
+	assert.Equal(t, role.ID, resp.Role.ID)
+	assert.Equal(t, "ops", resp.Role.Name)
+}
+
+func TestIAMServiceWrapper_GetRoleByName_OtherTenantIsNotFound(t *testing.T) {
+	store, _ := newRoleTestIdentityStore()
+	ctx := context.Background()
+
+	_, err := store.CreateRole(ctx, "t-other", iam.CreateRoleOptions{Name: "other-ops"})
+	require.NoError(t, err)
+
+	wrapper := &iamServiceWrapper{provider: &mockIAMServiceProvider{identityStore: store}}
+	resp, err := wrapper.GetRoleByName(ctx, &IAMGetRoleByNameRequest{TenantID: "t-1", Name: "other-ops"})
+
+	require.Error(t, err)
+	assert.True(t, iam.IsRoleNotFound(err), "want ErrRoleNotFound, got %v", err)
+	assert.Nil(t, resp)
+}
+
 func TestIAMServiceWrapper_UpdateRole_IdentityStoreUnavailable(t *testing.T) {
 	provider := &mockIAMServiceProvider{identityStore: nil}
 	wrapper := &iamServiceWrapper{provider: provider}
