@@ -29,6 +29,7 @@ import (
 	pb "github.com/jeremyhahn/go-quicbaas/api/proto"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/client/objectstorage"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
+	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
 
 // objectStorageService is the service name the objectstorage SDK client
@@ -92,6 +93,22 @@ func osInvalidRequest(method string) error {
 		"invalid request type, expected *objectstorage."+method+"Request")
 }
 
+// osRequestTenant is the tenant an object request names: the request's, else
+// the one bound to ctx by transport.ContextWithTenant, which also travels as
+// x-tenant-id metadata. A request and a context naming different tenants are
+// refused before anything is sent.
+func osRequestTenant(ctx context.Context, method, tenantID string) (string, error) {
+	bound := transport.TenantFromContext(ctx)
+	if tenantID != "" && bound != "" && tenantID != bound {
+		return "", errors.NewInvalidInput("grpc.objectstorage."+method,
+			"the request names tenant "+strconv.Quote(tenantID)+" and the context is bound to tenant "+strconv.Quote(bound))
+	}
+	if tenantID == "" {
+		return bound, nil
+	}
+	return tenantID, nil
+}
+
 func osPutObject(ctx context.Context, client pb.ObjectStorageServiceClient, req interface{}) (interface{}, error) {
 	r, ok := req.(*objectstorage.PutObjectRequest)
 	if !ok || r == nil {
@@ -109,11 +126,15 @@ func osPutObject(ctx context.Context, client pb.ObjectStorageServiceClient, req 
 	if err != nil {
 		return nil, err
 	}
+	tenantID, err := osRequestTenant(ctx, "PutObject", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := client.PutObject(ctx, &pb.PutObjectRequest{
 		Key:               r.Key,
 		Value:             r.Value,
 		ContentType:       r.ContentType,
-		TenantId:          r.TenantID,
+		TenantId:          tenantID,
 		ShardId:           r.ShardID,
 		Tags:              r.Tags,
 		TargetBackend:     r.TargetBackend,
@@ -147,9 +168,13 @@ func osGetObject(ctx context.Context, client pb.ObjectStorageServiceClient, req 
 	if !ok || r == nil {
 		return nil, osInvalidRequest("GetObject")
 	}
+	tenantID, err := osRequestTenant(ctx, "GetObject", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := client.GetObject(ctx, &pb.GetObjectRequest{
 		Key:             r.Key,
-		TenantId:        r.TenantID,
+		TenantId:        tenantID,
 		IncludeMetadata: r.IncludeMetadata,
 	}, grpc.MaxCallRecvMsgSize(osGetObjectMaxMsgSize))
 	if err != nil {
@@ -362,9 +387,13 @@ func osDeleteObject(ctx context.Context, client pb.ObjectStorageServiceClient, r
 	if !r.Permanent {
 		return nil, errSoftDeleteUnsupported
 	}
+	tenantID, err := osRequestTenant(ctx, "DeleteObject", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := client.DeleteObject(ctx, &pb.DeleteObjectRequest{
 		Key:       r.Key,
-		TenantId:  r.TenantID,
+		TenantId:  tenantID,
 		Permanent: r.Permanent,
 	})
 	if err != nil {
@@ -384,9 +413,13 @@ func osHeadObject(ctx context.Context, client pb.ObjectStorageServiceClient, req
 	if !ok || r == nil {
 		return nil, osInvalidRequest("HeadObject")
 	}
+	tenantID, err := osRequestTenant(ctx, "HeadObject", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := client.HeadObject(ctx, &pb.HeadObjectRequest{
 		Key:      r.Key,
-		TenantId: r.TenantID,
+		TenantId: tenantID,
 	})
 	if err != nil {
 		return nil, convertGRPCError(err, "grpc.objectstorage.HeadObject")
@@ -413,9 +446,13 @@ func osListObjects(ctx context.Context, client pb.ObjectStorageServiceClient, re
 	if !ok || r == nil {
 		return nil, osInvalidRequest("ListObjects")
 	}
+	tenantID, err := osRequestTenant(ctx, "ListObjects", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := client.ListObjects(ctx, &pb.ListObjectsRequest{
 		Prefix:          r.Prefix,
-		TenantId:        r.TenantID,
+		TenantId:        tenantID,
 		Limit:           wireInt32(r.Limit),
 		Cursor:          r.Cursor,
 		IncludeMetadata: r.IncludeTags,
@@ -436,8 +473,12 @@ func osListByTenant(ctx context.Context, client pb.ObjectStorageServiceClient, r
 	if !ok || r == nil {
 		return nil, osInvalidRequest("ListByTenant")
 	}
+	tenantID, err := osRequestTenant(ctx, "ListByTenant", r.TenantID)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := client.ListByTenant(ctx, &pb.ListByTenantRequest{
-		TenantId:        r.TenantID,
+		TenantId:        tenantID,
 		Limit:           wireInt32(r.Limit),
 		Cursor:          r.Cursor,
 		IncludeMetadata: true,

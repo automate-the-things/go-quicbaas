@@ -322,6 +322,11 @@ func (s *objectStorageAdminServer) RepairObject(ctx context.Context, req *pb.Rep
 		return nil, status.Error(codes.InvalidArgument, "key is required")
 	}
 
+	ctx, err := objectTenantContext(ctx, "grpc.RepairObject")
+	if err != nil {
+		return nil, err
+	}
+
 	// Convert proto request to service request
 	svcReq := &service.RepairObjectRequest{
 		Key:            req.Key,
