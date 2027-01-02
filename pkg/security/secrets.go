@@ -72,6 +72,11 @@ type SecretCache struct {
 	entries map[string]*cachedSecret
 	ttl     time.Duration
 	mu      sync.RWMutex
+
+	// stop ends startCleanup; Close closes it once. It is nil in a cache that
+	// was built without NewSecretCache.
+	stop     chan struct{}
+	stopOnce sync.Once
 }
 
 type cachedSecret struct {
@@ -238,6 +243,7 @@ func NewSecretCache(ttl time.Duration) *SecretCache {
 	return &SecretCache{
 		entries: make(map[string]*cachedSecret),
 		ttl:     ttl,
+		stop:    make(chan struct{}),
 	}
 }
 
@@ -278,13 +284,18 @@ func (sc *SecretCache) Delete(key string) {
 	delete(sc.entries, key)
 }
 
-// startCleanup starts periodic cache cleanup.
+// startCleanup removes expired entries once a minute until Close.
 func (sc *SecretCache) startCleanup() {
 	ticker := time.NewTicker(1 * time.Minute)
 	defer ticker.Stop()
 
-	for range ticker.C {
-		sc.cleanup()
+	for {
+		select {
+		case <-ticker.C:
+			sc.cleanup()
+		case <-sc.stop:
+			return
+		}
 	}
 }
 
@@ -301,8 +312,15 @@ func (sc *SecretCache) cleanup() {
 	}
 }
 
-// Close closes the cache.
+// Close removes all entries and ends the periodic cleanup. It may be called
+// more than once.
 func (sc *SecretCache) Close() {
+	sc.stopOnce.Do(func() {
+		if sc.stop != nil {
+			close(sc.stop)
+		}
+	})
+
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 

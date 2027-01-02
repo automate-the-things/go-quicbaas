@@ -26,8 +26,13 @@ import (
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
 	"github.com/jeremyhahn/go-quicbaas/pkg/messaging"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 	"github.com/jeremyhahn/go-quicbaas/pkg/watch"
 )
+
+// eventWait bounds the wait for an event that the bridge handles in the
+// background. Only a failing test waits this long.
+const eventWait = 30 * time.Second
 
 // mockClusterInfo implements cluster.ClusterInfo for testing.
 type mockClusterInfo struct {
@@ -519,8 +524,17 @@ func TestWatchBridgeStartStop(t *testing.T) {
 		// Cancel context
 		cancel()
 
-		// Give time for goroutines to notice cancellation
-		time.Sleep(50 * time.Millisecond)
+		// The watch loops end on the cancellation alone, before Stop.
+		loopsEnded := make(chan struct{})
+		go func() {
+			bridge.watchLoopWg.Wait()
+			close(loopsEnded)
+		}()
+		select {
+		case <-loopsEnded:
+		case <-time.After(eventWait):
+			t.Fatal("the watch loops did not end after the context was cancelled")
+		}
 
 		// Stop should complete quickly
 		stopCtx, stopCancel := context.WithTimeout(context.Background(), time.Second)
@@ -565,8 +579,8 @@ func TestWatchBridgeStartStop(t *testing.T) {
 		timeoutCtx, cancel := context.WithTimeout(context.Background(), time.Nanosecond)
 		defer cancel()
 
-		// Wait a moment for timeout to expire
-		time.Sleep(time.Millisecond)
+		// Wait for the timeout to expire
+		<-timeoutCtx.Done()
 
 		err = bridge.WaitStarted(timeoutCtx)
 		if err == nil {
@@ -812,8 +826,9 @@ func TestWatchBridgeLeaderGating(t *testing.T) {
 		// Trigger a watch event
 		watchMgr.NotifyPut([]byte("/test/key1"), nil, []byte(`{"id": "1"}`), 1, 1)
 
-		// Give time for event processing
-		time.Sleep(100 * time.Millisecond)
+		// The event has passed the leader check once it is published.
+		poll.Until(t, eventWait, func() bool { return bridge.GetStats().EventsPublished > 0 },
+			"the watch event was never published")
 
 		stats := bridge.GetStats()
 		if stats.EventsDroppedNotLeader != 0 {
@@ -845,12 +860,12 @@ func TestWatchBridgeLeaderGating(t *testing.T) {
 		// Trigger a watch event
 		watchMgr.NotifyPut([]byte("/test2/key1"), nil, []byte(`{"id": "1"}`), 1, 1)
 
-		// Give time for event processing
-		time.Sleep(100 * time.Millisecond)
+		poll.Until(t, eventWait, func() bool { return bridge.GetStats().EventsDroppedNotLeader > 0 },
+			"the watch event was never dropped")
 
 		stats := bridge.GetStats()
-		if stats.EventsDroppedNotLeader == 0 {
-			t.Error("expected dropped events when not leader")
+		if stats.EventsPublished != 0 {
+			t.Errorf("expected no published events when not leader, got %d", stats.EventsPublished)
 		}
 	})
 
@@ -878,8 +893,9 @@ func TestWatchBridgeLeaderGating(t *testing.T) {
 		// Trigger a watch event
 		watchMgr.NotifyPut([]byte("/test3/key1"), nil, []byte(`{"id": "1"}`), 1, 1)
 
-		// Give time for event processing
-		time.Sleep(100 * time.Millisecond)
+		// The event has passed the leader check once it is published.
+		poll.Until(t, eventWait, func() bool { return bridge.GetStats().EventsPublished > 0 },
+			"the watch event was never published")
 
 		stats := bridge.GetStats()
 		if stats.EventsDroppedNotLeader != 0 {
@@ -909,8 +925,9 @@ func TestWatchBridgeLeaderGating(t *testing.T) {
 		// Trigger a watch event
 		watchMgr.NotifyPut([]byte("/test4/key1"), nil, []byte(`{"id": "1"}`), 1, 1)
 
-		// Give time for event processing
-		time.Sleep(100 * time.Millisecond)
+		// The event has passed the leader check once it is published.
+		poll.Until(t, eventWait, func() bool { return bridge.GetStats().EventsPublished > 0 },
+			"the watch event was never published")
 
 		stats := bridge.GetStats()
 		if stats.EventsDroppedNotLeader != 0 {
@@ -953,16 +970,18 @@ func TestWatchBridgeStats(t *testing.T) {
 	watchMgr.NotifyPut([]byte("/stats/key2"), nil, []byte(`{"id": "2"}`), 2, 1)
 	watchMgr.NotifyDelete([]byte("/stats/key1"), []byte(`{"id": "1"}`), 3, 1) // Should be filtered
 
-	// Give time for event processing
-	time.Sleep(200 * time.Millisecond)
+	// The bridge handles the events in order, so the filtered DELETE is the
+	// last of the three.
+	poll.Until(t, eventWait, func() bool { return bridge.GetStats().EventsFiltered > 0 },
+		"the DELETE event was never filtered")
 
 	stats := bridge.GetStats()
 
 	if stats.EventsReceived < 3 {
 		t.Errorf("expected at least 3 events received, got %d", stats.EventsReceived)
 	}
-	if stats.EventsFiltered == 0 {
-		t.Error("expected at least 1 filtered event (DELETE)")
+	if stats.EventsFiltered != 1 {
+		t.Errorf("expected 1 filtered event (DELETE), got %d", stats.EventsFiltered)
 	}
 }
 
@@ -999,8 +1018,9 @@ func TestWatchEventPayload(t *testing.T) {
 	testValue := []byte(`{"name": "test"}`)
 	watchMgr.NotifyPut([]byte("/payload/test-key"), nil, testValue, 42, 5)
 
-	// Give time for event processing
-	time.Sleep(200 * time.Millisecond)
+	// The messaging service has the message once the event is processed.
+	poll.Until(t, eventWait, func() bool { return len(messagingSvc.GetPublishedMessages("watch:/payload")) > 0 },
+		"the watch event was never published")
 
 	// Check published messages
 	msgs := messagingSvc.GetPublishedMessages("watch:/payload")
@@ -1393,8 +1413,9 @@ func TestWatchBridgeDeltaComputation(t *testing.T) {
 		testValue := []byte(`{"id": "entity1", "name": "Test", "age": 25}`)
 		watchMgr.NotifyPut([]byte("/delta/entity1"), nil, testValue, 1, 1)
 
-		// Give time for event processing
-		time.Sleep(200 * time.Millisecond)
+		// The messaging service has the message once the event is processed.
+		poll.Until(t, eventWait, func() bool { return len(messagingSvc.GetPublishedMessages("watch:/delta")) > 0 },
+			"the watch event was never published")
 
 		// Check published messages
 		msgs := messagingSvc.GetPublishedMessages("watch:/delta")
@@ -1451,7 +1472,9 @@ func TestWatchBridgeDeltaComputation(t *testing.T) {
 		testValue := []byte(`{"id": "entity1", "name": "Test"}`)
 		watchMgr.NotifyPut([]byte("/nodelta/entity1"), nil, testValue, 1, 1)
 
-		time.Sleep(200 * time.Millisecond)
+		// The messaging service has the message once the event is processed.
+		poll.Until(t, eventWait, func() bool { return len(messagingSvc.GetPublishedMessages("watch:/nodelta")) > 0 },
+			"the watch event was never published")
 
 		msgs := messagingSvc.GetPublishedMessages("watch:/nodelta")
 		if len(msgs) == 0 {
@@ -1528,7 +1551,9 @@ func TestWatchBridgeDeltaComputation(t *testing.T) {
 		testValue := []byte(`{"id": "entity1", "name": "Test", "age": 25}`)
 		watchMgr.NotifyPut([]byte("/clearold/entity1"), nil, testValue, 1, 1)
 
-		time.Sleep(200 * time.Millisecond)
+		// The messaging service has the message once the event is processed.
+		poll.Until(t, eventWait, func() bool { return len(messagingSvc.GetPublishedMessages("watch:/clearold")) > 0 },
+			"the watch event was never published")
 
 		msgs := messagingSvc.GetPublishedMessages("watch:/clearold")
 		if len(msgs) == 0 {
@@ -1589,12 +1614,11 @@ func TestWatchBridgePublishError(t *testing.T) {
 	// Trigger a watch event
 	watchMgr.NotifyPut([]byte("/error/key1"), nil, []byte(`{"id": "1"}`), 1, 1)
 
-	// Give time for event processing
-	time.Sleep(200 * time.Millisecond)
+	poll.Until(t, eventWait, func() bool { return bridge.GetStats().PublishErrors > 0 },
+		"expected publish errors to be recorded")
 
-	stats := bridge.GetStats()
-	if stats.PublishErrors == 0 {
-		t.Error("expected publish errors to be recorded")
+	if stats := bridge.GetStats(); stats.EventsPublished != 0 {
+		t.Errorf("expected no published events, got %d", stats.EventsPublished)
 	}
 }
 
@@ -1630,8 +1654,9 @@ func TestWatchBridgeDeleteEvent(t *testing.T) {
 	// Trigger a delete event
 	watchMgr.NotifyDelete([]byte("/delete/key1"), []byte(`{"id": "1"}`), 1, 1)
 
-	// Give time for event processing
-	time.Sleep(200 * time.Millisecond)
+	// The messaging service has the message once the event is processed.
+	poll.Until(t, eventWait, func() bool { return len(messagingSvc.GetPublishedMessages("watch:/delete")) > 0 },
+		"the watch event was never published")
 
 	// Check published messages
 	msgs := messagingSvc.GetPublishedMessages("watch:/delete")
@@ -1744,8 +1769,9 @@ func BenchmarkWatchBridgeEventProcessing(b *testing.B) {
 		watchMgr.NotifyPut([]byte("/bench/key"), nil, testValue, int64(i), 1)
 	}
 
-	// Wait for processing
-	time.Sleep(100 * time.Millisecond)
+	// Wait until every event is processed: the watch manager drops none.
+	poll.Until(b, 10*time.Minute, func() bool { return bridge.GetStats().EventsPublished >= int64(b.N) },
+		"not every event was published")
 }
 
 // =============================================================================

@@ -9,6 +9,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/emptypb"
 
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/errors"
 	"github.com/jeremyhahn/go-quicbaas/sdk/go/transport"
 )
@@ -719,17 +721,16 @@ func TestRequestWithRetry_SuccessOnFirstAttempt(t *testing.T) {
 
 // TestRequestWithRetry_ContextCanceledDuringBackoff tests context canceled during backoff wait.
 func TestRequestWithRetry_ContextCanceledDuringBackoff(t *testing.T) {
-	ts := newTestServer()
+	var attempts atomic.Int32
+	ts := newStreamHandlerServer(func(interface{}, grpc.ServerStream) error {
+		attempts.Add(1)
+		return status.Error(codes.Unavailable, "try again")
+	})
 	defer ts.stop()
 
-	cfg := &PoolConfig{
-		MinSize:        1,
-		MaxSize:        2,
-		MaxAge:         time.Hour,
-		HealthInterval: 0,
-	}
-
-	p, err := NewPool("bufnet", ts.dialOpts(), cfg)
+	p, err := NewPool("bufnet", ts.dialOpts(), &PoolConfig{
+		MinSize: 1, MaxSize: 2, MaxAge: time.Hour,
+	})
 	if err != nil {
 		t.Fatalf("failed to create pool: %v", err)
 	}
@@ -737,35 +738,52 @@ func TestRequestWithRetry_ContextCanceledDuringBackoff(t *testing.T) {
 	tr := &Transport{
 		cfg: &transport.Config{
 			MaxRetries:      10,
-			RetryBackoff:    500 * time.Millisecond, // Long backoff so we can cancel
-			MaxRetryBackoff: 1 * time.Second,
-			Timeout:         50 * time.Millisecond,
+			RetryBackoff:    time.Hour, // only the cancellation can end this wait
+			MaxRetryBackoff: time.Hour,
+			Timeout:         30 * time.Second,
 		},
 		pool: p,
 	}
 	defer tr.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
-	var wg sync.WaitGroup
-	var resultErr error
-
-	wg.Add(1)
+	done := make(chan error, 1)
 	go func() {
-		defer wg.Done()
-		_, resultErr = tr.requestWithRetry(ctx, "test.Service", "Method", nil)
+		_, err := tr.requestWithRetry(ctx, "test.Service", "Method", &emptypb.Empty{})
+		done <- err
 	}()
 
-	// Cancel after the first attempt's error but before retry completes
-	time.Sleep(100 * time.Millisecond)
+	// An attempt gives its connection back when it ends, so an attempt the
+	// server has seen and no connection in use mean the request is past the
+	// first attempt and has only the backoff left to wait for.
+	poll.Until(t, 10*time.Second, func() bool {
+		return attempts.Load() == 1 && connectionsInUse(p) == 0
+	}, "first attempt failed and released its connection")
+
+	select {
+	case err := <-done:
+		t.Fatalf("request returned before the context was canceled: %v", err)
+	default:
+	}
+
 	cancel()
 
-	wg.Wait()
-
-	if resultErr == nil {
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("request did not return after its context was canceled")
+	}
+	if err == nil {
 		t.Fatal("expected error after context cancel")
 	}
-	// May be canceled error or the initial request error
+	if got := errors.Code(err); got != errors.CodeCanceled {
+		t.Errorf("errors.Code(err) = %v, want %v (err: %v)", got, errors.CodeCanceled, err)
+	}
+	if got := attempts.Load(); got != 1 {
+		t.Errorf("server saw %d attempts, want 1: the cancellation must end the backoff", got)
+	}
 }
 
 // TestRequestWithRetry_ContextEndsDuringBackoffKeepsLastError checks that a
@@ -935,12 +953,11 @@ func TestPool_ReplaceConnectionOldNotFound(t *testing.T) {
 	// Try to replace a connection that's not in the pool
 	p.replaceConnection(fakePC)
 
-	// Wait for async operation
-	time.Sleep(100 * time.Millisecond)
-
-	// Pool should still have its original connections
-	if p.Size() < cfg.MinSize {
-		t.Errorf("expected at least %d connections", cfg.MinSize)
+	// replaceConnection is synchronous. The old entry was not in the pool,
+	// so the replacement is appended while the pool is under MaxSize.
+	if got := p.Size(); got != cfg.MinSize+1 {
+		t.Errorf("expected %d connections (original %d plus the appended replacement), got %d",
+			cfg.MinSize+1, cfg.MinSize, got)
 	}
 }
 
@@ -1289,7 +1306,7 @@ func TestPool_PerformHealthCheckReplacement(t *testing.T) {
 	cfg := &PoolConfig{
 		MinSize:        2,
 		MaxSize:        5,
-		MaxAge:         1 * time.Millisecond, // Very short max age
+		MaxAge:         time.Hour,
 		HealthInterval: 0,
 	}
 
@@ -1299,19 +1316,64 @@ func TestPool_PerformHealthCheckReplacement(t *testing.T) {
 	}
 	defer p.Close()
 
-	// Wait for connections to expire
-	time.Sleep(10 * time.Millisecond)
+	// Expire every connection by backdating it past MaxAge.
+	expired := backdateAll(t, p)
 
 	// Perform health check which should replace expired connections
 	p.performHealthCheck()
 
-	// Wait for async replacements
-	time.Sleep(100 * time.Millisecond)
+	if n := countPooled(p, expired); n != 0 {
+		t.Errorf("%d expired connections are still in the pool after the health check", n)
+	}
 
 	if p.Size() < cfg.MinSize {
 		t.Errorf("expected at least %d connections after health check, got %d",
 			cfg.MinSize, p.Size())
 	}
+}
+
+// backdateAll moves the creation time of every pooled connection two hours
+// into the past, under the pool mutex, so a MaxAge of an hour treats them as
+// expired. It returns the entries it backdated.
+func backdateAll(t *testing.T, p *Pool) map[*pooledConn]bool {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	expired := make(map[*pooledConn]bool, len(p.connections))
+	for _, pc := range p.connections {
+		pc.createdAt = time.Now().Add(-2 * time.Hour)
+		expired[pc] = true
+	}
+	if len(expired) == 0 {
+		t.Fatal("pool has no connections to expire")
+	}
+	return expired
+}
+
+// countPooled returns how many of the given entries are in the pool.
+func countPooled(p *Pool, entries map[*pooledConn]bool) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, pc := range p.connections {
+		if entries[pc] {
+			n++
+		}
+	}
+	return n
+}
+
+// connectionsInUse returns how many pooled connections are handed out.
+func connectionsInUse(p *Pool) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	n := 0
+	for _, pc := range p.connections {
+		if pc.inUse.Load() {
+			n++
+		}
+	}
+	return n
 }
 
 // TestTransport_RequestStreamNoConnection tests RequestStream with nil connection.
@@ -1347,6 +1409,19 @@ func newTestServer() *testServer {
 	}
 	go func() {
 		_ = s.Serve(lis)
+	}()
+	return ts
+}
+
+// newStreamHandlerServer is newTestServer with a handler that answers every
+// method.
+func newStreamHandlerServer(handler grpc.StreamHandler) *testServer {
+	ts := &testServer{
+		lis:    bufconn.Listen(bufSize),
+		server: grpc.NewServer(grpc.UnknownServiceHandler(handler)),
+	}
+	go func() {
+		_ = ts.server.Serve(ts.lis)
 	}()
 	return ts
 }
@@ -1599,7 +1674,11 @@ func TestPool_HealthCheckLoop(t *testing.T) {
 		t.Fatalf("failed to create pool: %v", err)
 	}
 
-	time.Sleep(100 * time.Millisecond)
+	// Expire the connection; the next tick of the loop must replace it.
+	expired := backdateAll(t, p)
+	poll.Until(t, 5*time.Second, func() bool {
+		return countPooled(p, expired) == 0
+	}, "health-check loop replaced the expired connection")
 
 	if !p.Healthy() {
 		t.Error("expected pool to be healthy after health check")
@@ -1686,7 +1765,7 @@ func TestPool_ReplaceConnection(t *testing.T) {
 	cfg := &PoolConfig{
 		MinSize:        1,
 		MaxSize:        3,
-		MaxAge:         1 * time.Millisecond,
+		MaxAge:         time.Hour,
 		HealthInterval: 0,
 	}
 
@@ -1717,7 +1796,10 @@ func TestPool_ReplaceConnection(t *testing.T) {
 		t.Fatal("connection returned by Get is not in the pool")
 	}
 
-	time.Sleep(5 * time.Millisecond)
+	// Expire the handed-out connection by backdating it past MaxAge.
+	p.mu.Lock()
+	original.createdAt = time.Now().Add(-2 * time.Hour)
+	p.mu.Unlock()
 
 	p.Put(conn)
 
@@ -1725,11 +1807,15 @@ func TestPool_ReplaceConnection(t *testing.T) {
 	// pool mutex, until the original entry has left the pool and the pool is
 	// back to MinSize, so the replacement has finished before the deferred
 	// p.Close and ts.stop run.
-	var replacement *pooledConn
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	var (
+		replacement *pooledConn
+		stillThere  bool
+		size        int
+	)
+	replaced := poll.Wait(5*time.Second, func() bool {
 		p.mu.Lock()
-		stillThere := false
+		defer p.mu.Unlock()
+		stillThere = false
 		replacement = nil
 		for _, pc := range p.connections {
 			if pc == original {
@@ -1739,17 +1825,12 @@ func TestPool_ReplaceConnection(t *testing.T) {
 				replacement = pc
 			}
 		}
-		size := len(p.connections)
-		p.mu.Unlock()
-
-		if !stillThere && size >= cfg.MinSize {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("expired connection not replaced within 5s (still in pool: %v, size %d, min %d)",
-				stillThere, size, cfg.MinSize)
-		}
-		time.Sleep(10 * time.Millisecond)
+		size = len(p.connections)
+		return !stillThere && size >= cfg.MinSize
+	})
+	if !replaced {
+		t.Fatalf("expired connection not replaced within 5s (still in pool: %v, size %d, min %d)",
+			stillThere, size, cfg.MinSize)
 	}
 
 	if replacement == nil {
@@ -2031,7 +2112,20 @@ func TestTransport_RequestWithRetry_NoConnection(t *testing.T) {
 
 // TestTransport_RequestWithRetry_ContextCanceled tests retry with canceled context.
 func TestTransport_RequestWithRetry_ContextCanceled(t *testing.T) {
-	ts := newTestServer()
+	// The first attempt fails so the request is retried; the retry then stays
+	// in flight until the client gives up on it.
+	var attempts atomic.Int32
+	retrying := make(chan struct{})
+	ts := newStreamHandlerServer(func(_ interface{}, stream grpc.ServerStream) error {
+		switch attempts.Add(1) {
+		case 1:
+			return status.Error(codes.Unavailable, "try again")
+		case 2:
+			close(retrying)
+		}
+		<-stream.Context().Done()
+		return stream.Context().Err()
+	})
 	defer ts.stop()
 
 	cfg := &PoolConfig{
@@ -2049,28 +2143,45 @@ func TestTransport_RequestWithRetry_ContextCanceled(t *testing.T) {
 	tr := &Transport{
 		cfg: &transport.Config{
 			MaxRetries:      5,
-			RetryBackoff:    50 * time.Millisecond,
-			MaxRetryBackoff: 100 * time.Millisecond,
-			Timeout:         100 * time.Millisecond,
+			RetryBackoff:    time.Millisecond,
+			MaxRetryBackoff: time.Millisecond,
+			Timeout:         30 * time.Second,
 		},
 		pool: p,
 	}
 	defer tr.Close()
 
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := tr.requestWithRetry(ctx, "test.Service", "Method", nil)
+		_, err := tr.requestWithRetry(ctx, "test.Service", "Method", &emptypb.Empty{})
 		done <- err
 	}()
 
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-retrying:
+	case err := <-done:
+		t.Fatalf("request returned before it was retried: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("request was not retried")
+	}
 	cancel()
 
-	err = <-done
+	select {
+	case err = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("request did not return after its context was canceled")
+	}
 	if err == nil {
 		t.Fatal("expected error after context cancel")
+	}
+	if got := errors.Code(err); got != errors.CodeCanceled {
+		t.Errorf("errors.Code(err) = %v, want %v (err: %v)", got, errors.CodeCanceled, err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Errorf("server saw %d attempts, want 2: a canceled request must not be retried", got)
 	}
 }
 
@@ -2246,11 +2357,9 @@ func TestPool_NegativeMaxAge(t *testing.T) {
 
 // TestPool_ReplaceConnectionFailure tests replacement when creation fails.
 //
-// Like TestPool_EnsureMinConnectionsFailure, the bufconn dialer can
-// hang under WithBlock after Close. The replacement attempt runs on
-// a goroutine with a deadline so a stuck dial doesn't hang the suite.
+// The bufconn dialer can hang under WithBlock once its listener is closed, so
+// the dial is made to fail by its options instead: it is refused at once.
 func TestPool_ReplaceConnectionFailure(t *testing.T) {
-	t.Skip("Skipped: bufconn dialer hangs under WithBlock after listener close; covered by TestPool_ReplaceConnectionOldNotFound and TestPool_ReplaceConnection.")
 	ts := newTestServer()
 	defer ts.stop()
 
@@ -2265,13 +2374,12 @@ func TestPool_ReplaceConnectionFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create pool: %v", err)
 	}
+	defer p.Close()
 
 	conn, err := p.Get()
 	if err != nil {
 		t.Fatalf("failed to get connection: %v", err)
 	}
-
-	ts.stop()
 
 	p.mu.Lock()
 	var oldPC *pooledConn
@@ -2282,13 +2390,26 @@ func TestPool_ReplaceConnectionFailure(t *testing.T) {
 		}
 	}
 	p.mu.Unlock()
-
-	if oldPC != nil {
-		p.replaceConnection(oldPC)
-		time.Sleep(100 * time.Millisecond)
+	if oldPC == nil {
+		t.Fatal("connection returned by Get is not in the pool")
 	}
 
-	p.Close()
+	// Without transport credentials the dial is refused before it starts.
+	p.dialOpts = nil
+	if _, err := p.createConnection(); err == nil {
+		t.Fatal("expected a dial without transport credentials to fail")
+	}
+
+	// replaceConnection is synchronous: with no replacement to put in its
+	// place, the old connection leaves the pool.
+	p.replaceConnection(oldPC)
+
+	if got := p.Size(); got != 0 {
+		t.Errorf("expected the failed connection to leave the pool empty, got %d connections", got)
+	}
+	if got := oldPC.conn.GetState(); got != connectivity.Shutdown {
+		t.Errorf("old connection state = %v, want %v", got, connectivity.Shutdown)
+	}
 }
 
 // TestPool_ReplaceConnection_PoolFull tests replacement when pool is already full.
@@ -2309,8 +2430,14 @@ func TestPool_ReplaceConnection_PoolFull(t *testing.T) {
 	}
 	defer p.Close()
 
-	conn1, _ := p.Get()
-	conn2, _ := p.Get()
+	conn1, err := p.Get()
+	if err != nil {
+		t.Fatalf("failed to get first connection: %v", err)
+	}
+	conn2, err := p.Get()
+	if err != nil {
+		t.Fatalf("failed to get second connection: %v", err)
+	}
 
 	p.mu.Lock()
 	var oldPC *pooledConn
@@ -2328,9 +2455,19 @@ func TestPool_ReplaceConnection_PoolFull(t *testing.T) {
 	}
 	p.mu.Unlock()
 
-	if oldPC != nil {
-		p.replaceConnection(oldPC)
-		time.Sleep(100 * time.Millisecond)
+	if oldPC == nil {
+		t.Fatal("connection returned by Get is not in the pool")
+	}
+
+	// replaceConnection is synchronous: the pool is one under MaxSize, so
+	// the replacement is appended and the pool is full again.
+	p.replaceConnection(oldPC)
+
+	if got := p.Size(); got != cfg.MaxSize {
+		t.Errorf("expected pool at MaxSize %d after replacement, got %d", cfg.MaxSize, got)
+	}
+	if countPooled(p, map[*pooledConn]bool{oldPC: true}) != 0 {
+		t.Error("replaced connection is still in the pool")
 	}
 
 	p.Put(conn2)
@@ -2433,7 +2570,7 @@ func TestPool_PerformHealthCheckWithExpiredConnections(t *testing.T) {
 	cfg := &PoolConfig{
 		MinSize:        1,
 		MaxSize:        3,
-		MaxAge:         1 * time.Millisecond,
+		MaxAge:         time.Hour,
 		HealthInterval: 0,
 	}
 
@@ -2443,11 +2580,25 @@ func TestPool_PerformHealthCheckWithExpiredConnections(t *testing.T) {
 	}
 	defer p.Close()
 
-	time.Sleep(5 * time.Millisecond)
+	fresh := make(map[*pooledConn]bool)
+	p.mu.Lock()
+	for _, pc := range p.connections {
+		fresh[pc] = true
+	}
+	p.mu.Unlock()
 
+	// Before MaxAge the health check leaves the connections alone.
 	p.performHealthCheck()
+	if n := countPooled(p, fresh); n != cfg.MinSize {
+		t.Fatalf("%d of %d unexpired connections left in the pool after the health check", n, cfg.MinSize)
+	}
 
-	time.Sleep(50 * time.Millisecond)
+	// Past MaxAge it replaces them, before it returns.
+	expired := backdateAll(t, p)
+	p.performHealthCheck()
+	if n := countPooled(p, expired); n != 0 {
+		t.Errorf("%d expired connections are still in the pool after the health check", n)
+	}
 
 	if p.Size() < cfg.MinSize {
 		t.Errorf("expected at least %d connections after health check, got %d", cfg.MinSize, p.Size())

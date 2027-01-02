@@ -40,6 +40,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 func TestNewAuditLogger(t *testing.T) {
@@ -1753,10 +1755,10 @@ func TestAuditLogger_CheckRotationEdgeCases(t *testing.T) {
 		al, err := NewAuditLogger(config, log)
 		require.NoError(t, err)
 
-		// Let ticker run briefly
-		time.Sleep(50 * time.Millisecond)
+		requireRotationWatchers(t, al, 1)
 
-		al.Close()
+		assert.NoError(t, al.Close())
+		requireRotationWatchers(t, al, 0)
 	})
 
 	t.Run("checkRotation without file exits immediately", func(t *testing.T) {
@@ -1768,19 +1770,7 @@ func TestAuditLogger_CheckRotationEdgeCases(t *testing.T) {
 		require.NoError(t, err)
 
 		// Should exit immediately when no file
-		done := make(chan bool)
-		go func() {
-			al.checkRotation()
-			done <- true
-		}()
-
-		// Should complete quickly
-		select {
-		case <-done:
-			// Success
-		case <-time.After(100 * time.Millisecond):
-			t.Fatal("checkRotation did not exit quickly")
-		}
+		requireRotationCheckReturns(t, al)
 
 		al.Close()
 	})
@@ -1789,10 +1779,12 @@ func TestAuditLogger_CheckRotationEdgeCases(t *testing.T) {
 // TestAuditLogger_SendToSyslogIntegration tests the sendToSyslog function
 func TestAuditLogger_SendToSyslogIntegration(t *testing.T) {
 	logger := createTestLogger(t)
+	syslogAddr, nextSyslogMessage := newSyslogListener(t)
 
 	cfg := &AuditConfig{
-		Enabled: true,
-		Syslog:  true,
+		Enabled:    true,
+		Syslog:     true,
+		SyslogAddr: syslogAddr,
 	}
 
 	al, err := NewAuditLogger(cfg, logger)
@@ -1811,8 +1803,7 @@ func TestAuditLogger_SendToSyslogIntegration(t *testing.T) {
 	err = al.Log(context.Background(), event)
 	assert.NoError(t, err)
 
-	// Give goroutine time to execute
-	time.Sleep(50 * time.Millisecond)
+	assert.Contains(t, nextSyslogMessage(), "resource=test-resource")
 }
 
 // TestAuditLogger_RotationWithCompression tests rotation with compression enabled
@@ -1847,13 +1838,14 @@ func TestAuditLogger_RotationWithCompression(t *testing.T) {
 	al.mu.Unlock()
 	assert.NoError(t, err)
 
-	// Give goroutines time to execute
-	time.Sleep(100 * time.Millisecond)
+	// Wait for the compression and the cleanup that rotation started
+	al.rotateWG.Wait()
 
-	// Check that backup was created
+	// The backup was created, and only its compressed form is left
 	files, err := filepath.Glob(logFile + ".*")
 	assert.NoError(t, err)
-	assert.True(t, len(files) > 0, "Expected backup file to be created")
+	require.Len(t, files, 1, "Expected one backup file to be created")
+	assert.Equal(t, ".gz", filepath.Ext(files[0]))
 }
 
 // TestAuditLogger_OpenLogFileWithSubdirectory tests file opening with nested dirs
@@ -4479,15 +4471,13 @@ func TestAuditLogger_CheckRotation_Coverage(t *testing.T) {
 		al, err := NewAuditLogger(cfg, log)
 		require.NoError(t, err)
 
-		// Give checkRotation goroutine time to start
-		time.Sleep(150 * time.Millisecond)
+		requireRotationWatchers(t, al, 1)
 
 		// Close to stop checkRotation
 		err = al.Close()
 		assert.NoError(t, err)
 
-		// Give time for goroutine to exit
-		time.Sleep(100 * time.Millisecond)
+		requireRotationWatchers(t, al, 0)
 	})
 
 	t.Run("without file path", func(t *testing.T) {
@@ -4501,8 +4491,7 @@ func TestAuditLogger_CheckRotation_Coverage(t *testing.T) {
 		al, err := NewAuditLogger(cfg, log)
 		require.NoError(t, err)
 
-		// Give time for any goroutines to start
-		time.Sleep(50 * time.Millisecond)
+		requireRotationCheckReturns(t, al)
 
 		err = al.Close()
 		assert.NoError(t, err)
@@ -4877,10 +4866,11 @@ func TestAuditLogger_CheckRotation_Ticker(t *testing.T) {
 	al, err := NewAuditLogger(config, log)
 	require.NoError(t, err)
 
-	// Let it run for a bit to test the ticker path
-	time.Sleep(100 * time.Millisecond)
+	// The watcher waits on its ticker until Close stops it
+	requireRotationWatchers(t, al, 1)
 
-	al.Close()
+	assert.NoError(t, al.Close())
+	requireRotationWatchers(t, al, 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -5892,7 +5882,6 @@ func TestSyslogExporter_SendRemote_WithWriteDeadlineError(t *testing.T) {
 
 	// Wait for server to close connection
 	connWg.Wait()
-	time.Sleep(50 * time.Millisecond)
 
 	event := &AuditEvent{
 		EventID:   "test",
@@ -5902,9 +5891,15 @@ func TestSyslogExporter_SendRemote_WithWriteDeadlineError(t *testing.T) {
 		Result:    ResultSuccess,
 	}
 
-	// Should fail due to closed connection
-	err = exporter.sendRemote(event, SyslogSeverityInformational, "test")
-	// This may or may not error depending on timing, but shouldn't panic
+	// The kernel accepts writes until it has seen the peer's reset, so a first
+	// send can succeed. Once it has, every send fails.
+	poll.Until(t, asyncTimeout, func() bool {
+		err = exporter.sendRemote(event, SyslogSeverityInformational, "test")
+		return err != nil
+	}, "a send to fail on the closed connection")
+	var writeErr *SyslogWriteError
+	assert.ErrorAs(t, err, &writeErr)
+	assert.False(t, exporter.IsConnected())
 
 	listener.Close()
 	exporter.Close()
@@ -5971,16 +5966,13 @@ func TestSyslogExporter_MapEventToSeverity_WithAllResultTypes(t *testing.T) {
 func TestAuditLogger_Log_WithSyslogExporterConfigured(t *testing.T) {
 	log := createTestLogger(t)
 
-	// Create UDP listener
-	listener, err := net.ListenPacket("udp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer listener.Close()
+	syslogAddr, nextSyslogMessage := newSyslogListener(t)
 
 	var buf bytes.Buffer
 	config := &AuditConfig{
 		Enabled:        true,
 		SyslogEnabled:  true,
-		SyslogAddress:  listener.LocalAddr().String(),
+		SyslogAddress:  syslogAddr,
 		SyslogNetwork:  "udp",
 		SyslogFacility: SyslogFacilityLocal0,
 	}
@@ -6001,8 +5993,7 @@ func TestAuditLogger_Log_WithSyslogExporterConfigured(t *testing.T) {
 	err = al.Log(context.Background(), event)
 	require.NoError(t, err)
 
-	// Give time for async syslog send
-	time.Sleep(50 * time.Millisecond)
+	assert.Contains(t, nextSyslogMessage(), `resource="test"`)
 }
 
 // Tests for cleanupOldBackups - renamed
@@ -7430,8 +7421,7 @@ func TestAuditLogger_LogBackupOperation(t *testing.T) {
 	err = al.LogBackupOperation(ctx, "admin", "user-1", ActionBackup, details)
 	assert.NoError(t, err)
 
-	// Flush to ensure write
-	time.Sleep(20 * time.Millisecond)
+	// Flush to ensure write; Log itself writes before it returns
 	err = al.Flush()
 	assert.NoError(t, err)
 
@@ -7586,14 +7576,30 @@ func TestAuditLogger_RotationNeeded(t *testing.T) {
 		}
 		err = al.Log(ctx, event)
 		assert.NoError(t, err)
+
+		if i == 9 {
+			// The log is past MaxSize. The watcher checks once a minute, so
+			// run its check here, as it does.
+			al.mu.Lock()
+			err = al.rotateIfNeeded()
+			al.mu.Unlock()
+			require.NoError(t, err)
+			al.rotateWG.Wait()
+
+			// A backup exists, and the log starts again from empty
+			backups, err := filepath.Glob(auditFile + ".*")
+			require.NoError(t, err)
+			assert.Len(t, backups, 1)
+			stat, err := os.Stat(auditFile)
+			require.NoError(t, err)
+			assert.Zero(t, stat.Size())
+		}
 	}
 
-	// Give time for rotation check
-	time.Sleep(100 * time.Millisecond)
-
-	// Verify backup files exist
-	// Note: Rotation may or may not have happened depending on timing
-	// This test mainly ensures the code path doesn't panic
+	// The rotated log took the events written since
+	stat, err := os.Stat(auditFile)
+	require.NoError(t, err)
+	assert.Positive(t, stat.Size())
 }
 
 // TestAuditLogger_LogWithSigningError tests log signing error path.
@@ -7707,9 +7713,7 @@ func TestAuditLogger_CheckRotationWithoutFile(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start check rotation (should return immediately since no file)
-	go al.checkRotation()
-
-	time.Sleep(50 * time.Millisecond)
+	requireRotationCheckReturns(t, al)
 
 	al.Close()
 }

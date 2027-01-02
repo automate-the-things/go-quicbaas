@@ -18,6 +18,7 @@ package cache
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/errors"
@@ -51,6 +52,10 @@ type CacheManager struct {
 	stopCh        chan struct{}
 	cleanupDone   chan struct{}
 	cleanupTicker *time.Ticker
+
+	// l2TTL is config.L2TTL in nanoseconds. An eviction reads it while it
+	// holds the lock of the LRU, where it must not wait for mu.
+	l2TTL atomic.Int64
 }
 
 // Config defines the cache manager configuration.
@@ -119,6 +124,8 @@ func NewManager(config Config, log interfaces.Logger) (*CacheManager, error) {
 		cleanupDone: make(chan struct{}),
 	}
 
+	cm.l2TTL.Store(int64(config.L2TTL))
+
 	// Setup WriteBack eviction callback if configured
 	if config.L2Cache != nil && config.WritePolicy == WriteBack {
 		l1Cache.SetEvictCallback(cm.onL1Eviction)
@@ -127,7 +134,7 @@ func NewManager(config Config, log interfaces.Logger) (*CacheManager, error) {
 	// Start cleanup goroutine for expired entries. Without an L1 TTL there is
 	// no background work, so the manager is born already done.
 	if config.L1TTL > 0 {
-		go cm.cleanupExpiredEntries()
+		cm.startCleanup()
 	} else {
 		close(cm.cleanupDone)
 	}
@@ -148,16 +155,14 @@ func NewManager(config Config, log interfaces.Logger) (*CacheManager, error) {
 
 // onL1Eviction is called when an entry is evicted from L1 cache.
 // This callback is invoked synchronously under lock, so it delegates
-// the L2 write to a background goroutine to avoid blocking.
+// the L2 write to a background goroutine to avoid blocking. It must not take
+// cm.mu: UpdateConfig holds cm.mu while it waits for the lock of the LRU.
 func (cm *CacheManager) onL1Eviction(key string, entry *Entry) {
 	if cm.l2Cache == nil {
 		return
 	}
 
-	// Get L2 TTL while we can safely read config
-	cm.mu.RLock()
-	l2TTL := cm.config.L2TTL
-	cm.mu.RUnlock()
+	l2TTL := time.Duration(cm.l2TTL.Load())
 
 	// Make a copy of the value to avoid race conditions
 	valueCopy := make([]byte, len(entry.Value))
@@ -197,9 +202,10 @@ func (cm *CacheManager) Get(ctx context.Context, key string) ([]byte, error) {
 			cm.logger.WithField("key", key).Debug("L1 cache hit")
 			return entry.Value, nil
 		}
-		// Remove expired entry
-		cm.l1Cache.Remove(key)
-		cm.incrementMetric("l1_expired")
+		// Remove the entry unless a new value replaced it in the meantime
+		if cm.l1Cache.removeIfExpired(key) {
+			cm.incrementMetric("l1_expired")
+		}
 	}
 
 	cm.incrementMetric("l1_misses")
@@ -211,8 +217,9 @@ func (cm *CacheManager) Get(ctx context.Context, key string) ([]byte, error) {
 			cm.incrementMetric("l2_hits")
 			cm.logger.WithField("key", key).Debug("L2 cache hit, warming L1")
 
-			// Warm L1 cache with L2 value
-			cm.setL1(key, value)
+			// Warm L1 cache with L2 value, unless a newer value was stored
+			// there while L2 was read
+			cm.l1Cache.addIfAbsent(key, cm.newL1Entry(value))
 			return value, nil
 		}
 
@@ -363,7 +370,8 @@ func (cm *CacheManager) GetConfig() *Config {
 
 // UpdateConfig validates and applies a new cache configuration.
 // If L1Size changed, the cache is resized accordingly.
-// If CleanupInterval changed, the cleanup ticker is restarted.
+// If CleanupInterval or L1TTL changed, the cleanup of expired entries follows
+// the new values; a zero L1TTL turns it off.
 // If WritePolicy changed to/from WriteBack, the eviction callback is updated.
 func (cm *CacheManager) UpdateConfig(config *Config) error {
 	if config == nil {
@@ -379,6 +387,9 @@ func (cm *CacheManager) UpdateConfig(config *Config) error {
 	defer cm.mu.Unlock()
 
 	oldConfig := cm.config
+
+	// Before the resize, so that the entries it evicts get the new value
+	cm.l2TTL.Store(int64(config.L2TTL))
 
 	// Check if L1 size changed
 	if config.L1Size != oldConfig.L1Size {
@@ -409,11 +420,9 @@ func (cm *CacheManager) UpdateConfig(config *Config) error {
 	// Update config
 	cm.config = *config
 
-	// Restart cleanup goroutine if interval or TTL changed
+	// Apply the new cleanup schedule if interval or TTL changed
 	if needsCleanupRestart || needsTTLRestart {
-		if err := cm.restartCleanupTicker(); err != nil {
-			cm.logger.WithError(err).Warn("Failed to restart cleanup ticker")
-		}
+		cm.restartCleanupTicker(&oldConfig)
 		cm.logger.WithFields(map[string]interface{}{
 			"cleanup_interval": config.CleanupInterval,
 			"ttl":              config.L1TTL,
@@ -423,41 +432,66 @@ func (cm *CacheManager) UpdateConfig(config *Config) error {
 	return nil
 }
 
-// restartCleanupTicker stops and restarts the cleanup ticker with new interval.
+// startCleanup starts the cleanup goroutine and the ticker that drives it.
+// Must be called with lock held, or before the manager is shared.
+func (cm *CacheManager) startCleanup() {
+	cm.cleanupTicker = time.NewTicker(cm.config.CleanupInterval)
+	go cm.cleanupExpiredEntries(cm.cleanupTicker, cm.cleanupDone)
+}
+
+// restartCleanupTicker applies the current configuration to the cleanup.
+// The goroutine waits on the channel of one ticker for its whole life, so the
+// ticker is reset or stopped and never replaced. A goroutine starts here when
+// the manager had none because it was created without an L1 TTL.
+// A running ticker is reset only when the interval differs from that of
+// previous: changes of the L1 TTL alone would otherwise put the next sweep off
+// for as long as they keep coming.
 // Must be called with lock held.
-func (cm *CacheManager) restartCleanupTicker() error {
-	// Stop existing ticker if running
-	if cm.cleanupTicker != nil {
+func (cm *CacheManager) restartCleanupTicker(previous *Config) {
+	select {
+	case <-cm.stopCh:
+		// Closed: nothing may start again.
+		return
+	default:
+	}
+
+	enabled := cm.config.L1TTL > 0 && cm.config.CleanupInterval > 0
+	switch {
+	case enabled && cm.cleanupTicker == nil:
+		cm.cleanupDone = make(chan struct{})
+		cm.startCleanup()
+	case enabled:
+		wasOff := previous.L1TTL <= 0
+		if wasOff || previous.CleanupInterval != cm.config.CleanupInterval {
+			cm.cleanupTicker.Reset(cm.config.CleanupInterval)
+		}
+	case cm.cleanupTicker != nil:
 		cm.cleanupTicker.Stop()
 	}
-
-	// Create new ticker with updated interval
-	if cm.config.L1TTL > 0 && cm.config.CleanupInterval > 0 {
-		cm.cleanupTicker = time.NewTicker(cm.config.CleanupInterval)
-	}
-
-	return nil
 }
 
 // Done returns a channel that is closed once the manager's background
 // cleanup goroutine has exited. It is closed from the start when the manager
 // runs none (a zero L1 TTL), and otherwise only by that goroutine's own exit,
 // which Close waits for. An open Done therefore means the cleanup goroutine
-// is live; a closed one means the manager holds no goroutine.
+// is live; a closed one means the manager holds no goroutine. When
+// UpdateConfig turns the cleanup on for a manager that had none, Done returns
+// a new, open channel from then on.
 func (cm *CacheManager) Done() <-chan struct{} {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
 	return cm.cleanupDone
 }
 
 // Close closes the cache manager and releases resources.
 func (cm *CacheManager) Close() error {
-	close(cm.stopCh)
-	<-cm.cleanupDone
-
+	// Under the lock, so that UpdateConfig cannot start a cleanup goroutine
+	// that this Close does not wait for.
 	cm.mu.Lock()
-	if cm.cleanupTicker != nil {
-		cm.cleanupTicker.Stop()
-	}
+	close(cm.stopCh)
+	done := cm.cleanupDone
 	cm.mu.Unlock()
+	<-done
 
 	// Close L2 cache if configured
 	if cm.l2Cache != nil {
@@ -473,6 +507,11 @@ func (cm *CacheManager) Close() error {
 
 // setL1 stores a value in L1 cache with TTL.
 func (cm *CacheManager) setL1(key string, value []byte) {
+	cm.l1Cache.Add(key, cm.newL1Entry(value))
+}
+
+// newL1Entry returns an entry for value that expires after the L1 TTL.
+func (cm *CacheManager) newL1Entry(value []byte) *Entry {
 	entry := &Entry{
 		Value:    value,
 		CachedAt: time.Now(),
@@ -486,7 +525,7 @@ func (cm *CacheManager) setL1(key string, value []byte) {
 		entry.ExpiresAt = time.Now().Add(ttl)
 	}
 
-	cm.l1Cache.Add(key, entry)
+	return entry
 }
 
 // setL2 synchronously writes to L2 cache.
@@ -507,34 +546,16 @@ func (cm *CacheManager) setL2Async(parentCtx context.Context, key string, value 
 	}
 }
 
-// cleanupExpiredEntries periodically removes expired entries from L1 cache.
-func (cm *CacheManager) cleanupExpiredEntries() {
-	defer close(cm.cleanupDone)
-
-	// Get initial interval
-	cm.mu.RLock()
-	ticker := time.NewTicker(cm.config.CleanupInterval)
-	cm.cleanupTicker = ticker
-	cm.mu.RUnlock()
-
+// cleanupExpiredEntries removes expired entries from L1 cache on each tick,
+// until Close. It closes done when it exits.
+func (cm *CacheManager) cleanupExpiredEntries(ticker *time.Ticker, done chan<- struct{}) {
+	defer close(done)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ticker.C:
 			cm.performCleanup()
-
-			// Check if we need to update ticker interval
-			cm.mu.RLock()
-			currentTicker := cm.cleanupTicker
-			cm.mu.RUnlock()
-
-			if currentTicker != ticker {
-				// Ticker was replaced, stop old one and use new one
-				ticker.Stop()
-				ticker = currentTicker
-			}
-
 		case <-cm.stopCh:
 			return
 		}
@@ -547,11 +568,8 @@ func (cm *CacheManager) performCleanup() {
 	keys := cm.l1Cache.Keys()
 
 	for _, key := range keys {
-		if entry, ok := cm.l1Cache.Get(key); ok {
-			if entry.IsExpired() {
-				cm.l1Cache.Remove(key)
-				expiredCount++
-			}
+		if cm.l1Cache.removeIfExpired(key) {
+			expiredCount++
 		}
 	}
 

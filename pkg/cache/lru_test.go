@@ -16,6 +16,7 @@ package cache
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,6 +110,145 @@ func TestLRUCache_Remove(t *testing.T) {
 		removed := cache.Remove("non-existent")
 		assert.False(t, removed)
 	})
+}
+
+func TestLRUCache_AddIfAbsent(t *testing.T) {
+	now := time.Now()
+	live := &Entry{Value: []byte("live"), ExpiresAt: now.Add(time.Hour)}
+	forever := &Entry{Value: []byte("forever")}
+	expired := &Entry{Value: []byte("expired"), ExpiresAt: now.Add(-time.Second)}
+	other := &Entry{Value: []byte("other")}
+	added := &Entry{Value: []byte("added")}
+
+	type item struct {
+		key   string
+		entry *Entry
+	}
+	tests := []struct {
+		name    string
+		before  []item // in the order of use, oldest first; the capacity is 2
+		stored  bool
+		want    *Entry
+		oldest  string
+		keys    []string
+		evicted []string
+	}{
+		{"no entry", []item{{"other", other}}, true, added, "other", []string{"key", "other"}, nil},
+		{"live entry", []item{{"key", live}, {"other", other}}, false, live, "key", []string{"key", "other"}, nil},
+		{"entry without expiry", []item{{"key", forever}, {"other", other}}, false, forever, "key", []string{"key", "other"}, nil},
+		{"expired entry", []item{{"key", expired}, {"other", other}}, true, added, "other", []string{"key", "other"}, nil},
+		{"full cache", []item{{"first", other}, {"second", other}}, true, added, "second", []string{"key", "second"}, []string{"first"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cache := NewLRUCache(2)
+			var evicted []string
+			cache.SetEvictCallback(func(key string, _ *Entry) { evicted = append(evicted, key) })
+			for _, b := range tt.before {
+				cache.Add(b.key, b.entry)
+			}
+
+			assert.Equal(t, tt.stored, cache.addIfAbsent("key", added))
+
+			got, ok := cache.Peek("key")
+			require.True(t, ok)
+			assert.Same(t, tt.want, got)
+			oldest, _, ok := cache.GetOldest()
+			require.True(t, ok)
+			assert.Equal(t, tt.oldest, oldest)
+			assert.ElementsMatch(t, tt.keys, cache.Keys())
+			assert.Equal(t, tt.evicted, evicted)
+			assert.Equal(t, int64(len(tt.evicted)), cache.EvictionCount())
+		})
+	}
+}
+
+func TestLRUCache_RemoveIfExpired(t *testing.T) {
+	cache := NewLRUCache(3)
+	now := time.Now()
+	cache.Add("live", &Entry{Value: []byte("v"), ExpiresAt: now.Add(time.Hour)})
+	cache.Add("expired", &Entry{Value: []byte("v"), ExpiresAt: now.Add(-time.Second)})
+	cache.Add("forever", &Entry{Value: []byte("v")})
+
+	assert.False(t, cache.removeIfExpired("absent"))
+	assert.False(t, cache.removeIfExpired("live"))
+	assert.False(t, cache.removeIfExpired("forever"))
+	assert.Equal(t, 3, cache.Len(), "a live entry was removed")
+
+	assert.True(t, cache.removeIfExpired("expired"))
+	assert.False(t, cache.Contains("expired"))
+	assert.False(t, cache.removeIfExpired("expired"), "an entry is removed only once")
+	assert.True(t, cache.Contains("live"))
+	assert.True(t, cache.Contains("forever"))
+
+	// The check of "live" did not count as a use: it is still the least
+	// recently used entry.
+	oldest, _, ok := cache.GetOldest()
+	require.True(t, ok)
+	assert.Equal(t, "live", oldest)
+}
+
+func TestLRUCache_RemoveIfExpiredKeepsNewValue(t *testing.T) {
+	cache := NewLRUCache(3)
+	now := time.Now()
+	cache.Add("key", &Entry{Value: []byte("old"), ExpiresAt: now.Add(-time.Second)})
+
+	// A reader finds the entry expired, and a new value replaces it before the
+	// reader removes it.
+	read, ok := cache.Get("key")
+	require.True(t, ok)
+	require.True(t, read.IsExpired())
+	cache.Add("key", &Entry{Value: []byte("new"), ExpiresAt: now.Add(time.Hour)})
+
+	assert.False(t, cache.removeIfExpired("key"))
+	got, ok := cache.Peek("key")
+	require.True(t, ok, "the new value was removed")
+	assert.Equal(t, "new", string(got.Value))
+}
+
+func TestLRUCache_ConcurrentRemoveIfExpired(t *testing.T) {
+	const (
+		rounds   = 20000
+		removers = 4
+	)
+	cache := NewLRUCache(3)
+
+	// The cache never exceeds its capacity here, so every call is a removal.
+	var liveRemoved atomic.Int64
+	cache.SetEvictCallback(func(_ string, entry *Entry) {
+		if !entry.IsExpired() {
+			liveRemoved.Add(1)
+		}
+	})
+
+	var (
+		wg   sync.WaitGroup
+		stop atomic.Bool
+	)
+	for range removers {
+		wg.Go(func() {
+			for !stop.Load() {
+				cache.removeIfExpired("key")
+			}
+		})
+	}
+
+	now := time.Now()
+	expired := &Entry{Value: []byte("old"), ExpiresAt: now.Add(-time.Second)}
+	live := &Entry{Value: []byte("new"), ExpiresAt: now.Add(time.Hour)}
+	lost := 0
+	for range rounds {
+		cache.Add("key", expired)
+		cache.Add("key", live)
+		if got, ok := cache.Peek("key"); !ok || got != live {
+			lost++
+		}
+	}
+	stop.Store(true)
+	wg.Wait()
+
+	assert.Zero(t, liveRemoved.Load(), "a live value was removed")
+	assert.Zero(t, lost, "a live value was gone after it was stored")
 }
 
 func TestLRUCache_LRUEviction(t *testing.T) {

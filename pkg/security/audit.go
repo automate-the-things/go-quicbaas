@@ -1316,6 +1316,10 @@ type AuditLogger struct {
 	file   *os.File
 	mu     sync.Mutex
 
+	// syncFile is the Sync of file. openLogFile sets both, so a rotation
+	// replaces it too; tests wrap it to count the syncs. It is guarded by mu.
+	syncFile func() error
+
 	// signKey is the logger's own sealed copy of the HMAC key. The
 	// plaintext exists only inside a WithBytes callback, in mlocked memory;
 	// Close destroys the enclave. It is guarded by mu.
@@ -2143,6 +2147,7 @@ func (al *AuditLogger) openLogFile() error {
 	}
 
 	al.file = file
+	al.syncFile = file.Sync
 
 	// Rebind the write path to the handle that was just opened. al.writer and
 	// al.file are two views of the same destination, and rotation closes and
@@ -2439,6 +2444,8 @@ func (al *AuditLogger) cleanupOldBackups() {
 
 // autoFlush periodically flushes buffered logs.
 func (al *AuditLogger) autoFlush() {
+	defer notifyAutoFlush(al, true)
+
 	ticker := time.NewTicker(al.config.FlushInterval)
 	defer ticker.Stop()
 
@@ -2452,14 +2459,31 @@ func (al *AuditLogger) autoFlush() {
 	}
 }
 
+// autoFlushHook, when set, runs each time Flush has written the audit file of a
+// logger to disk without an error, and once more with stopped true when that
+// logger's flush goroutine ends. Flush calls it with the lock of the logger
+// held, so it must not call the logger. It is nil in production; tests set it
+// to observe the flushes and the goroutine.
+var autoFlushHook atomic.Pointer[func(al *AuditLogger, stopped bool)]
+
+func notifyAutoFlush(al *AuditLogger, stopped bool) {
+	if hook := autoFlushHook.Load(); hook != nil {
+		(*hook)(al, stopped)
+	}
+}
+
 // Flush flushes any buffered audit logs.
 func (al *AuditLogger) Flush() error {
 	al.mu.Lock()
 	defer al.mu.Unlock()
 
-	if al.file != nil {
-		return al.file.Sync()
+	if al.file == nil {
+		return nil
 	}
+	if err := al.syncFile(); err != nil {
+		return err
+	}
+	notifyAutoFlush(al, false)
 	return nil
 }
 

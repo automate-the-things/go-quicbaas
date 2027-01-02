@@ -29,6 +29,7 @@ import (
 	"github.com/coder/websocket"
 
 	ws "github.com/jeremyhahn/go-quicbaas/pkg/api/websocket"
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
 
 // waitForCounter polls a counter function until it reaches or exceeds the expected value.
@@ -1024,6 +1025,7 @@ func TestAMQPHandler_HandleConnection_NormalClosure(t *testing.T) {
 func TestAMQPHandler_HandleConnection_ContextCancel(t *testing.T) {
 	handler := NewAMQPHandler(nil)
 	handlerDone := make(chan struct{})
+	sessions := make(chan *ws.Session, 1)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
@@ -1033,20 +1035,15 @@ func TestAMQPHandler_HandleConnection_ContextCancel(t *testing.T) {
 
 		session := ws.NewSession("test-session", "amqp", conn)
 
-		go func() {
-			_ = handler.HandleConnection(session.Context(), conn, session)
-			close(handlerDone)
-		}()
-
-		// Close session after brief delay
-		time.Sleep(50 * time.Millisecond)
-		session.Close()
+		sessions <- session
+		_ = handler.HandleConnection(session.Context(), conn, session)
+		close(handlerDone)
 	}))
 	defer server.Close()
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
 
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	conn, resp, err := websocket.Dial(ctx, wsURL, nil)
@@ -1058,11 +1055,17 @@ func TestAMQPHandler_HandleConnection_ContextCancel(t *testing.T) {
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "test complete")
 
+	// Close the session once the handler serves the connection.
+	poll.Until(t, 10*time.Second, func() bool { return handler.ClientCount() == 1 },
+		"the handler never registered the client")
+	session := <-sessions
+	go session.Close()
+
 	// Wait for handler to complete
 	select {
 	case <-handlerDone:
 		// Handler completed
-	case <-time.After(time.Second):
+	case <-time.After(10 * time.Second):
 		t.Error("Handler did not complete after context cancel")
 	}
 }

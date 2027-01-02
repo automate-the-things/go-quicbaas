@@ -193,11 +193,14 @@ func TestClientDoRequest_ServerError(t *testing.T) {
 }
 
 func TestClientDoRequest_ContextCanceled(t *testing.T) {
+	// The server answers no request before the test ends.
+	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(100 * time.Millisecond)
+		<-release
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
+	defer close(release)
 
 	client := NewClient(ClientConfig{
 		BaseURL: server.URL,
@@ -952,11 +955,14 @@ func TestClientDoRequestOnce_ConnectionRefused(t *testing.T) {
 
 // TestClientDoRequestOnce_ContextDeadlineExceeded tests doRequestOnce with deadline exceeded.
 func TestClientDoRequestOnce_ContextDeadlineExceeded(t *testing.T) {
+	// The server answers no request before the test ends.
+	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(200 * time.Millisecond)
+		<-release
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
+	defer close(release)
 
 	client := NewClient(ClientConfig{
 		BaseURL: server.URL,
@@ -1103,12 +1109,15 @@ func TestEmbeddingService_EmbedBatch_ConcurrentMode(t *testing.T) {
 
 // TestEmbeddingService_EmbedBatchConcurrent_ContextCanceled tests concurrent batch with context canceled.
 func TestEmbeddingService_EmbedBatchConcurrent_ContextCanceled(t *testing.T) {
+	// The server answers no request before the test ends.
+	release := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(100 * time.Millisecond)
+		<-release
 		resp := EmbedResponse{Embedding: []float32{0.1, 0.2, 0.3}}
 		json.NewEncoder(w).Encode(resp)
 	}))
 	defer server.Close()
+	defer close(release)
 
 	client := NewClient(ClientConfig{BaseURL: server.URL})
 	svc := NewEmbeddingService(client, "test-model")

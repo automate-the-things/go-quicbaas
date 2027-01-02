@@ -27,7 +27,33 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-quicbaas/pkg/testutil/poll"
 )
+
+// requireRotationWatchers waits until the logger has n live rotation watchers.
+func requireRotationWatchers(t *testing.T, al *AuditLogger, n int64) {
+	t.Helper()
+	poll.Until(t, asyncTimeout, func() bool { return al.rotationWatchers.Load() == n },
+		"%d live rotation watchers", n)
+}
+
+// requireRotationCheckReturns runs checkRotation on an open logger that has no
+// file, and waits until it returns without having become a watcher.
+func requireRotationCheckReturns(t *testing.T, al *AuditLogger) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		al.checkRotation()
+	}()
+	select {
+	case <-done:
+	case <-time.After(asyncTimeout):
+		t.Fatal("checkRotation did not return for a logger without a file")
+	}
+	assert.Zero(t, al.rotationWatchers.Load())
+}
 
 func TestAuditLogger_CheckRotationGoroutine(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -46,8 +72,7 @@ func TestAuditLogger_CheckRotationGoroutine(t *testing.T) {
 	require.NoError(t, err)
 	defer al.Close()
 
-	// Give checkRotation goroutine time to start
-	time.Sleep(100 * time.Millisecond)
+	requireRotationWatchers(t, al, 1)
 
 	// Write some data to trigger rotation check
 	ctx := context.Background()
@@ -61,7 +86,8 @@ func TestAuditLogger_CheckRotationGoroutine(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	// Verify the checkRotation goroutine is running by checking file exists
+	// The watcher is still running, and the file is still there
+	assert.Equal(t, int64(1), al.rotationWatchers.Load())
 	assert.FileExists(t, logFile)
 }
 
@@ -688,15 +714,13 @@ func TestAuditLogger_CheckRotationShutdown(t *testing.T) {
 	al, err := NewAuditLogger(cfg, log)
 	require.NoError(t, err)
 
-	// Give checkRotation goroutine time to start
-	time.Sleep(100 * time.Millisecond)
+	requireRotationWatchers(t, al, 1)
 
 	// Close should trigger shutdown of checkRotation
 	err = al.Close()
 	assert.NoError(t, err)
 
-	// Give time for goroutine to exit
-	time.Sleep(100 * time.Millisecond)
+	requireRotationWatchers(t, al, 0)
 }
 
 func TestAuditLogger_RotateIfNeededNilFile(t *testing.T) {
@@ -728,8 +752,8 @@ func TestAuditLogger_CheckRotationEmptyFile(t *testing.T) {
 	al, err := NewAuditLogger(cfg, log)
 	require.NoError(t, err)
 
-	// Start checkRotation and immediately close
-	time.Sleep(50 * time.Millisecond)
+	// checkRotation ends by itself, before Close
+	requireRotationCheckReturns(t, al)
 	err = al.Close()
 	assert.NoError(t, err)
 }
