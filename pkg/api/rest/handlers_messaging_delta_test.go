@@ -32,8 +32,9 @@ import (
 // nested value changes from an object to a string is published, against the
 // real in-memory messaging service.
 func TestHandleMessagingPublishDelta_NestedTypeChange(t *testing.T) {
+	owner := messagingTenant("tenant-a")
 	svc := newWatchPushService(t)
-	_, err := svc.CreateChannel(context.Background(), "orders")
+	_, err := svc.CreateChannel(owner, "orders")
 	require.NoError(t, err)
 
 	server, mock, cleanup := setupMockServer(t)
@@ -45,7 +46,7 @@ func TestHandleMessagingPublishDelta_NestedTypeChange(t *testing.T) {
 
 	body := `{"old":{"a":{"b":1}},"new":{"a":"x"}}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/messaging/publish-delta/orders", strings.NewReader(body))
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	req = req.WithContext(context.WithValue(owner, chi.RouteCtxKey, rctx))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 
@@ -56,7 +57,7 @@ func TestHandleMessagingPublishDelta_NestedTypeChange(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	assert.Equal(t, true, resp["published"])
 
-	channel, err := svc.GetChannel(context.Background(), "orders")
+	channel, err := svc.GetChannel(owner, "orders")
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), channel.MessagesPublished)
 }

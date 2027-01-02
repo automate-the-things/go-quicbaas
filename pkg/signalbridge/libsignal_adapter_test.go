@@ -327,6 +327,37 @@ func requireHelloBob(t *testing.T, bob *LibSignalAdapter, envs []OutboundEnvelop
 	}
 }
 
+// requireHelloAlice fails unless bob's answer runs in the established session
+// and alice decrypts it to "hello alice".
+func requireHelloAlice(t *testing.T, alice, bob *LibSignalAdapter) {
+	t.Helper()
+	answers, err := bob.Encrypt(context.Background(), SignalAccount{ACI: bundleBobACI, DeviceID: 1}, OutboundMessage{
+		ConversationID: bundleAliceACI,
+		Body:           "hello alice",
+		Timestamp:      12346,
+	}, nil)
+	if err != nil {
+		t.Fatalf("answer: %v", err)
+	}
+	if len(answers) != 1 || answers[0].EnvelopeType != int32(protocol.WHISPER_TYPE) {
+		t.Fatalf("answer = %+v, want one session message", answers)
+	}
+	msg, err := alice.Decrypt(context.Background(), SignalAccount{ACI: bundleAliceACI, DeviceID: 1}, InboundEnvelope{
+		ID:             2,
+		Type:           int32(messages.EnvelopeTypeCiphertext),
+		SourceACI:      bundleBobACI,
+		SourceDeviceID: 1,
+		Content:        answers[0].Content,
+		Timestamp:      answers[0].Timestamp,
+	})
+	if err != nil {
+		t.Fatalf("decrypt answer: %v", err)
+	}
+	if msg.Body != "hello alice" {
+		t.Fatalf("answer body: %q", msg.Body)
+	}
+}
+
 // TestLibSignalAdapter_EncryptAcceptsSerializedBundleKeys opens a session
 // from a bundle whose keys are used exactly as they were published.
 func TestLibSignalAdapter_EncryptAcceptsSerializedBundleKeys(t *testing.T) {
@@ -339,6 +370,17 @@ func TestLibSignalAdapter_EncryptAcceptsSerializedBundleKeys(t *testing.T) {
 		t.Fatalf("encrypt: %v", err)
 	}
 	requireHelloBob(t, bob, envs)
+	requireHelloAlice(t, alice, bob)
+
+	// Bob drops a one-time pre-key when a session uses it, so a pre-key that
+	// is still stored was skipped.
+	held, err := bob.preKeyStore.ContainsPreKey(bundle.PreKeyID)
+	if err != nil {
+		t.Fatalf("contains prekey: %v", err)
+	}
+	if held {
+		t.Fatal("the session did not use the one-time pre-key")
+	}
 }
 
 // TestLibSignalAdapter_EncryptRefusesMalformedBundleKeys refuses every key
@@ -359,6 +401,7 @@ func TestLibSignalAdapter_EncryptRefusesMalformedBundleKeys(t *testing.T) {
 	}{
 		{"without type byte", func(k []byte) []byte { return append([]byte(nil), k[1:]...) }},
 		{"31 bytes", func(k []byte) []byte { return append([]byte(nil), k[:31]...) }},
+		{"34 bytes", func(k []byte) []byte { return append(append([]byte(nil), k...), 0) }},
 		{"other type byte", func(k []byte) []byte {
 			out := append([]byte(nil), k...)
 			out[0]++
@@ -396,6 +439,7 @@ func TestLibSignalAdapter_EncryptRefusesMalformedBundleKeys(t *testing.T) {
 			t.Fatalf("encrypt: %v", err)
 		}
 		requireHelloBob(t, bob, envs)
+		requireHelloAlice(t, alice, bob)
 	})
 }
 
