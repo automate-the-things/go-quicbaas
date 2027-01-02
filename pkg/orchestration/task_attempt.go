@@ -1146,6 +1146,18 @@ const (
 	JobFailureClassStalled = "stalled"
 )
 
+// jobFailureClasses are the job failure classes the engine writes itself and
+// acts on or explains by name, besides the environment classes above. A class
+// added to the engine is added here, so that no package above can declare an
+// environment fault that reads as one of them (see RegisterFaultClass).
+var jobFailureClasses = map[string]bool{
+	JobFailureClassAbandoned:  true,
+	JobFailureClassSuperseded: true,
+	JobFailureClassStalled:    true,
+	FailureClassHook:          true,
+	FailureClassPanic:         true,
+}
+
 // classifyJobFailure names the class a loop's terminal error belongs to, and
 // the environment fault when the class is one.
 func classifyJobFailure(err error) (string, EnvironmentFault) {
