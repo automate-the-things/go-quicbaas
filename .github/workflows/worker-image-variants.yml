@@ -16,8 +16,68 @@ permissions:
   contents: read
 
 jobs:
+  # Resolves the one base digest every variant of this run is built from.
+  base:
+    name: Resolve the base image
+    # After every successful worker-image run on main, as the variant job below.
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+      actions: read
+    outputs:
+      digest: ${{ steps.digest.outputs.digest }}
+    env:
+      IMAGE: quicbaas-software-factory-worker
+    steps:
+      - name: Log in to ghcr.io
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"
+          ( umask 077; mkdir -p "$DOCKER_CONFIG" )
+          echo "DOCKER_CONFIG=$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Resolve the base digest
+        id: digest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_DIGEST: ${{ github.event.inputs.base_digest }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          base="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE}"
+          digest="$INPUT_DIGEST"
+          if [ "$GITHUB_EVENT_NAME" = workflow_run ]; then
+            # The digest that run published, whether or not it moved `current`.
+            dir="$RUNNER_TEMP/worker-image-digest"
+            gh run download "$RUN_ID" --repo "$GITHUB_REPOSITORY" --name worker-image-digest --dir "$dir"
+            IFS= read -r line < "$dir/worker-image-digest.txt"
+            [[ "$line" =~ ^WORKER-IMAGE-DIGEST\ ([^[:space:]@:]+):([^[:space:]@:]+)@([^[:space:]@]+)\ published=(true|false)$ ]] || { echo "::error::the digest artifact of run ${RUN_ID} names no image digest"; exit 1; }
+            repo="${BASH_REMATCH[1]}"; digest="${BASH_REMATCH[3]}"
+            [ "$repo" = "$base" ] || { echo "::error::the digest artifact of run ${RUN_ID} names ${repo}, not ${base}"; exit 1; }
+          fi
+          if [ -z "$digest" ]; then
+            # Only here: a first worker-image run may leave the base without a `current`.
+            digest="$(docker buildx imagetools inspect "${base}:current" --format '{{json .Manifest}}' | jq -r .digest)"
+          fi
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no base digest (got '${digest}')"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "base ${base}@${digest}"
+
+      - name: Log out of ghcr.io
+        if: ${{ always() }}
+        run: |
+          docker logout ghcr.io || true
+          rm -rf "$RUNNER_TEMP/docker-config"
+
   variant:
     name: Build, scan and publish ${{ matrix.variant }}
+    needs: base
     # After every successful worker-image run on main, scheduled or dispatched; a run on another branch or a fork publishes no variant.
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')) }}
     runs-on: ubuntu-latest
@@ -35,7 +95,7 @@ jobs:
     env:
       IMAGE: quicbaas-software-factory-worker
       VARIANT: ${{ matrix.variant }}
-      INPUT_DIGEST: ${{ github.event.inputs.base_digest }}
+      BASE_DIGEST: ${{ needs.base.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,9 +124,7 @@ jobs:
           [ -f "$df" ] || { echo "::error::no $df"; exit 1; }
           owner="${GITHUB_REPOSITORY_OWNER,,}"
           base="ghcr.io/${owner}/${IMAGE}"
-          if [ -n "$INPUT_DIGEST" ]; then digest="$INPUT_DIGEST"; else
-            digest="$(docker buildx imagetools inspect "${base}:current" --format '{{json .Manifest}}' | jq -r .digest)"
-          fi
+          digest="$BASE_DIGEST"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no base digest (got '${digest}')"; exit 1; }
           repo="ghcr.io/${owner}/${IMAGE}-${VARIANT}"
           tag="base-${digest:7:12}"
@@ -176,14 +234,33 @@ jobs:
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${REPO}:${TAG} does not resolve"; exit 1; }
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
+      # Only while `current` of the base names the digest this variant is built from. It is read here, right before the
+      # move, so a rerun after a newer base was promoted moves nothing back; such a variant stays reachable by its base- tag alone.
       - name: Move current to this variant
         env:
+          BASE: ${{ steps.resolve.outputs.base }}
           REPO: ${{ steps.resolve.outputs.repo }}
           TAG: ${{ steps.resolve.outputs.tag }}
           DIGEST: ${{ steps.push.outputs.digest || steps.existing.outputs.digest }}
         run: |
           set -euo pipefail
           [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest to move current to"; exit 1; }
+          base="${BASE%@*}"
+          err="$(mktemp)"
+          if manifest="$(docker buildx imagetools inspect "${base}:current" --format '{{json .Manifest}}' 2>"$err")"; then
+            promoted="$(printf '%s' "$manifest" | jq -r .digest)"
+            [[ "$promoted" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::${base}:current names no digest (got '${promoted}')"; exit 1; }
+            if [ "$promoted" != "$BASE_DIGEST" ]; then
+              echo "${REPO}:current does not move: ${base}:current names ${promoted}, not ${BASE_DIGEST}"
+              exit 0
+            fi
+          elif grep -qiE 'not found|manifest unknown|name unknown' "$err" && ! grep -qi 'denied' "$err"; then
+            echo "${REPO}:current does not move: ${base}:current does not exist"
+            exit 0
+          else
+            # `denied` too: the base package exists.
+            cat "$err" >&2; echo "::error::could not read ${base}:current"; exit 1
+          fi
           docker buildx imagetools create --prefer-index=false --tag "${REPO}:current" "${REPO}@${DIGEST}"
           after="$(docker buildx imagetools inspect "${REPO}:current" --format '{{json .Manifest}}' | jq -r .digest)"
           [ "$after" = "$DIGEST" ] || { echo "::error::${REPO}:current names '${after}', not ${DIGEST}"; exit 1; }
