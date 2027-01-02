@@ -16,6 +16,7 @@ package helpers
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -23,8 +24,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,6 +55,28 @@ type stubBarrier struct {
 	// booted records an answer of the node booted in full: the version, or a
 	// status that asked for a credential.
 	booted bool
+	// health is the answer of the health probe; zero is 200.
+	health int
+}
+
+// stubState is what a test reads of a stubBarrier.
+type stubState struct {
+	sealed   bool
+	booted   bool
+	secret   []byte
+	strategy string
+	posts    []string
+}
+
+// state copies the stub's fields under the mutex the handler writes them
+// under: the server still runs when a test reads them.
+func (b *stubBarrier) state() stubState {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return stubState{
+		sealed: b.sealed, booted: b.booted, strategy: b.strategy,
+		secret: bytes.Clone(b.secret), posts: slices.Clone(b.posts),
+	}
 }
 
 func (b *stubBarrier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -59,7 +84,7 @@ func (b *stubBarrier) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer b.mu.Unlock()
 	switch r.Method + " " + r.URL.Path {
 	case "GET /health":
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(cmp.Or(b.health, http.StatusOK))
 	case "GET " + bootedPath:
 		if b.sealed || b.handover > 0 {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -120,15 +145,46 @@ func unsealStub(t *testing.T, b *stubBarrier, passphrase string, timeout time.Du
 func TestUnsealSystemBarrier_FirstStartInitialises(t *testing.T) {
 	b := &stubBarrier{sealed: true}
 	require.NoError(t, unsealStub(t, b, "pass-0123456789", 10*time.Second))
-	assert.Equal(t, []string{"initialize"}, b.posts)
-	assert.Equal(t, "passphrase", b.strategy)
-	assert.Equal(t, []byte("pass-0123456789"), b.secret)
+	got := b.state()
+	assert.Equal(t, []string{"initialize"}, got.posts)
+	assert.Equal(t, "passphrase", got.strategy)
+	assert.Equal(t, []byte("pass-0123456789"), got.secret)
+}
+
+// A sealed voter without a leader answers the health probe 503. The helper
+// still asks for the barrier status, and initialises or unseals the barrier.
+func TestUnsealSystemBarrier_HealthProbeUnavailable(t *testing.T) {
+	for _, tc := range []struct {
+		post string
+		stub *stubBarrier
+	}{
+		{"initialize", &stubBarrier{sealed: true, health: http.StatusServiceUnavailable}},
+		{"unseal", &stubBarrier{
+			sealed: true, initialized: true, secret: []byte("pass-0123456789"), health: http.StatusServiceUnavailable,
+		}},
+	} {
+		t.Run(tc.post, func(t *testing.T) {
+			t.Parallel()
+			require.NoError(t, unsealStub(t, tc.stub, "pass-0123456789", 10*time.Second))
+			assert.Equal(t, []string{tc.post}, tc.stub.state().posts)
+		})
+	}
+}
+
+// Any other failure of the health probe stays an error of the connect: the
+// helper asks nothing of the barrier.
+func TestUnsealSystemBarrier_HealthProbeFails(t *testing.T) {
+	b := &stubBarrier{sealed: true, health: http.StatusInternalServerError}
+	err := unsealStub(t, b, "pass-0123456789", 1500*time.Millisecond)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Contains(t, err.Error(), "barrier client: ")
+	assert.Empty(t, b.state().posts)
 }
 
 func TestUnsealSystemBarrier_RestartUnseals(t *testing.T) {
 	b := &stubBarrier{sealed: true, initialized: true, secret: []byte("pass-0123456789")}
 	require.NoError(t, unsealStub(t, b, "pass-0123456789", 10*time.Second))
-	assert.Equal(t, []string{"unseal"}, b.posts)
+	assert.Equal(t, []string{"unseal"}, b.state().posts)
 }
 
 // After the unseal the sealed window still answers status, unsealed, until
@@ -138,8 +194,9 @@ func TestUnsealSystemBarrier_RestartUnseals(t *testing.T) {
 func TestUnsealSystemBarrier_WaitsForTheFullBoot(t *testing.T) {
 	b := &stubBarrier{sealed: true, initialized: true, secret: []byte("pass-0123456789"), handover: 2}
 	require.NoError(t, unsealStub(t, b, "pass-0123456789", 10*time.Second))
-	assert.Equal(t, []string{"unseal"}, b.posts)
-	assert.True(t, b.booted, "the helper returned before the node booted in full")
+	got := b.state()
+	assert.Equal(t, []string{"unseal"}, got.posts)
+	assert.True(t, got.booted, "the helper returned before the node booted in full")
 }
 
 func TestUnsealSystemBarrier_WrongPassphraseFails(t *testing.T) {
@@ -148,7 +205,7 @@ func TestUnsealSystemBarrier_WrongPassphraseFails(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.Contains(t, err.Error(), "HTTP 500")
-	assert.True(t, b.sealed, "a wrong passphrase leaves the barrier sealed")
+	assert.True(t, b.state().sealed, "a wrong passphrase leaves the barrier sealed")
 }
 
 // Only a positive answer means unsealed. A node that refuses the status route,
@@ -199,11 +256,15 @@ func TestUnsealSystemBarrier_SecretStaysOutOfTheError(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			var posts atomic.Int32 // the POSTs whose answer repeated the secret
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch {
+				case r.URL.Path == "/health":
+					w.WriteHeader(http.StatusOK)
 				case strings.HasSuffix(r.URL.Path, "/barrier/status"):
 					_ = json.NewEncoder(w).Encode(qrdbtransport.BarrierStatusResponse{Sealed: true, InitializedAt: tc.initializedAt})
-				case strings.HasSuffix(r.URL.Path, "/barrier/"+tc.name):
+				case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/barrier/"+tc.name):
+					posts.Add(1)
 					body, _ := io.ReadAll(r.Body)
 					w.WriteHeader(http.StatusInternalServerError)
 					_, _ = fmt.Fprintf(w, "%s %s", body, passphrase)
@@ -217,6 +278,7 @@ func TestUnsealSystemBarrier_SecretStaysOutOfTheError(t *testing.T) {
 
 			err := UnsealSystemBarrier(ctx, srv.Client(), srv.URL, []byte(passphrase))
 			require.Error(t, err)
+			require.Positive(t, posts.Load(), "the %s never reached its handler, so nothing repeated the secret", tc.name)
 			assert.Contains(t, err.Error(), "HTTP 500")
 			assert.NotContains(t, err.Error(), passphrase)
 			assert.NotContains(t, err.Error(), base64.StdEncoding.EncodeToString([]byte(passphrase)))
