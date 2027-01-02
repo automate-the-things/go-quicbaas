@@ -94,3 +94,67 @@ func TestHandleIAMPolicyCreate_ConditionThatCannotBeCarried(t *testing.T) {
 		}
 	}
 }
+
+// TestHandleIAMPolicy_NestedConditionIsNeverFollowed: a nested condition is
+// refused by its path on create and update, also one that points back to
+// itself, and the store keeps what it held.
+func TestHandleIAMPolicy_NestedConditionIsNeverFollowed(t *testing.T) {
+	ctx := context.Background()
+	leaf := iamsdk.RuleCondition{Expression: "x == 1"}
+	notCycle := iamsdk.RuleCondition{}
+	notCycle.Not = &notCycle
+	andCycle := iamsdk.RuleCondition{And: make([]iamsdk.RuleCondition, 1)}
+	andCycle.And[0] = andCycle
+	orCycle := iamsdk.RuleCondition{Or: make([]iamsdk.RuleCondition, 1)}
+	orCycle.Or[0] = orCycle
+
+	for _, tc := range []struct {
+		name, key string
+		condition iamsdk.RuleCondition
+	}{
+		{"and", "and", iamsdk.RuleCondition{And: []iamsdk.RuleCondition{leaf}}},
+		{"or", "or", iamsdk.RuleCondition{Or: []iamsdk.RuleCondition{leaf}}},
+		{"not", "not", iamsdk.RuleCondition{Not: &leaf}},
+		{"and_cycle", "and", andCycle},
+		{"or_cycle", "or", orCycle},
+		{"not_cycle", "not", notCycle},
+	} {
+		for _, list := range []string{"when", "unless"} {
+			t.Run(tc.name+"_"+list, func(t *testing.T) {
+				svc := newPolicyStoreTestService(t)
+				rule := conditionedEmbeddedRule("nested")
+				if list == "when" {
+					rule.When = []iamsdk.RuleCondition{leaf, tc.condition}
+				} else {
+					rule.Unless = []iamsdk.RuleCondition{leaf, tc.condition}
+				}
+				requireRefused := func(step string, err error) {
+					t.Helper()
+					var refused *UnsupportedPolicyFieldError
+					require.ErrorAs(t, err, &refused, step)
+					assert.Equal(t, "rules[0]."+list+"[1]."+tc.key, refused.Field, step)
+				}
+
+				_, err := handleIAMPolicyCreate(ctx, svc, &policyCreateEnvelope{
+					TenantID: policyConditionsTenant,
+					Request:  &iamsdk.CreatePolicyRequest{Name: "p1", Rules: []iamsdk.Rule{rule}},
+				})
+				requireRefused("create", err)
+				assertPolicyNotStored(t, svc, "p1")
+
+				require.NoError(t, createPolicyViaEmbedded(t, svc, &iamsdk.CreatePolicyRequest{
+					Name: "p1", Rules: []iamsdk.Rule{conditionedEmbeddedRule("kept")},
+				}))
+				_, err = handleIAMPolicyUpdate(ctx, svc, &policyUpdateEnvelope{
+					TenantID: policyConditionsTenant, PolicyName: "p1",
+					Request: &iamsdk.UpdatePolicyRequest{Rules: []iamsdk.Rule{rule}},
+				})
+				requireRefused("update", err)
+				stored, err := svc.policy.GetPolicy(ctx, policyConditionsTenant, "p1")
+				require.NoError(t, err)
+				require.Len(t, stored.Spec.Rules, 1)
+				assert.Equal(t, "kept", stored.Spec.Rules[0].Name)
+			})
+		}
+	}
+}
