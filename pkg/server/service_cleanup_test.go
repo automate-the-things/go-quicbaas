@@ -19,6 +19,7 @@ import (
 	"io"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -26,7 +27,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-quicbaas/pkg/cache"
+	"github.com/jeremyhahn/go-quicbaas/pkg/kvstore"
 	"github.com/jeremyhahn/go-quicbaas/pkg/logger"
+	"github.com/jeremyhahn/go-quicbaas/pkg/scheduler"
+	schedulerstorage "github.com/jeremyhahn/go-quicbaas/pkg/scheduler/storage/quicbaas"
 	"github.com/jeremyhahn/go-quicbaas/pkg/service"
 )
 
@@ -199,4 +203,27 @@ func TestCloseServiceOverStub_ReleasesTheCacheManager(t *testing.T) {
 	closeServiceOverStub(t, srv, stub)
 	require.Nil(t, srv.cacheManager, "the cache manager without a facade is released")
 	require.Panics(t, func() { _ = cm.Close() }, "the cache manager was closed, and a second close panics")
+}
+
+// TestCheckSchedulerEngines_FindsALiveEngine: the check of TestMain names an
+// engine that still runs and fails a passing binary, and leaves the code
+// alone once the engine is stopped. It is not parallel, so that no engine of
+// another test is running.
+func TestCheckSchedulerEngines_FindsALiveEngine(t *testing.T) {
+	engine := scheduler.New(scheduler.DefaultConfig(), schedulerstorage.NewStorage(kvstore.NewMemory()))
+	require.NoError(t, engine.Start(context.Background()))
+	stop := sync.OnceValue(func() error { return engine.Stop(context.Background()) })
+	t.Cleanup(func() { assert.NoError(t, stop()) })
+
+	var out strings.Builder
+	assert.NotZero(t, checkSchedulerEngines(&out, 0))
+	assert.Contains(t, out.String(), "FAIL: 1 scheduler engines still run after the tests")
+	assert.Contains(t, out.String(), schedulerRunFrame)
+
+	require.NoError(t, stop())
+	out.Reset()
+	for _, code := range []int{0, 3} {
+		assert.Equal(t, code, checkSchedulerEngines(&out, code))
+	}
+	assert.Empty(t, out.String())
 }
