@@ -97,8 +97,19 @@ func TestDeleteApp_RepeatStaysInItsTenant(t *testing.T) {
 					secrets[tenantID] = createSecretApp(t, storage, tenantID, sharedClientID)
 				}
 
-				if err := NewBackendStorage(broken(guardedStore(t, kv))).DeleteApp(ctx, sharedClientID); err == nil {
-					t.Fatal("the broken delete returned no error")
+				err := NewBackendStorage(broken(guardedStore(t, kv))).DeleteApp(ctx, sharedClientID)
+				if step == "record" {
+					if err == nil {
+						t.Fatal("the broken delete returned no error")
+					}
+				} else {
+					// The store may have removed the marker, so nothing asks for a repeat.
+					if err != nil {
+						t.Fatalf("the broken delete: %v", err)
+					}
+					if validInTenant(t, storage, "t2", sharedClientID, secrets["t2"]) || validByID(storage, sharedClientID, secrets["t2"]) {
+						t.Error("the application of t2 authenticates after the broken delete")
+					}
 				}
 				if err := storage.DeleteApp(ctx, sharedClientID); err != nil {
 					t.Fatalf("the repeated delete: %v", err)
@@ -135,8 +146,8 @@ func TestDeleteApp_FullCopyOnly(t *testing.T) {
 			storage := NewBackendStorage(kv)
 			secret := putSecretApp(t, kv, "t1", legacyAppKey(clientID), clientID)
 			broken := NewBackendStorage(&deleteFaultKV{guardedStoreKV: guardedStore(t, kv), key: key})
-			if err := broken.DeleteApp(ctx, clientID); !errors.Is(err, errDeleteFault) {
-				t.Fatalf("DeleteApp = %v, want the store's fault", err)
+			if err := broken.DeleteApp(ctx, clientID); err != nil {
+				t.Fatalf("DeleteApp: %v", err)
 			}
 			requireNoAuth(t, storage, clientID, secret)
 			if err := storage.DeleteAppByTenant(ctx, "t1", clientID); err != nil {
@@ -374,8 +385,8 @@ func TestCreateApp_ReplacesADeletionMarker(t *testing.T) {
 	storage := NewBackendStorage(kv)
 	old := putSecretApp(t, kv, "t1", legacyAppKey(clientID), clientID)
 	unfinished := NewBackendStorage(&deleteFaultKV{guardedStoreKV: guardedStore(t, kv), key: legacyAppKey(clientID)})
-	if err := unfinished.DeleteApp(ctx, clientID); !errors.Is(err, errDeleteFault) {
-		t.Fatalf("DeleteApp = %v, want the store's fault", err)
+	if err := unfinished.DeleteAppByTenant(ctx, "t1", clientID); !errors.Is(err, errDeleteFault) {
+		t.Fatalf("DeleteAppByTenant = %v, want the store's fault", err)
 	}
 
 	_, digest := newSecret(t)

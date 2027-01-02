@@ -48,7 +48,7 @@ func TestDeleteApp_BareIDStaysWithTheUnfinishedDelete(t *testing.T) {
 			old := createSecretApp(t, storage, "t1", clientID)
 			log := &captureLogger{}
 			err := NewBackendStorage(broken(guardedStore(t, kv)), WithStorageLogger(log)).DeleteApp(ctx, clientID)
-			if step == "legacy marker removed" {
+			if step != "legacy marker written" {
 				// The store may have removed the marker, so nothing asks for a repeat.
 				if err != nil || log.find("t1", clientID) == "" {
 					t.Fatalf("the broken delete = %v, want success and a log line", err)
@@ -120,19 +120,18 @@ func TestDeleteApp_LeftIndexEntryIsLogged(t *testing.T) {
 	}
 }
 
-// TestDeleteAppIf_FinishesAnUnfinishedDelete proves the conditional delete
-// finishes a delete of which only the marker under the legacy key is left, in
-// its own tenant only.
-// lostAnswerKV commits the first guarded delete of key and fails it. Without a
-// cancel it then fails every call on key until heal; with one it ends the
-// caller's context at that moment and stays healthy. Like a store behind a
-// network, it serves no call whose context has ended.
+// lostAnswerKV commits the first guarded delete of key and fails it, or, when
+// answers is set, acknowledges it. Without a cancel it then fails every call on
+// key until heal; with one it ends the caller's context at that moment and
+// stays healthy. Like a store behind a network, it serves no call whose context
+// has ended.
 type lostAnswerKV struct {
 	guardedStoreKV
-	key    string
-	cancel context.CancelFunc
-	lost   bool
-	healed bool
+	key     string
+	cancel  context.CancelFunc
+	answers bool
+	lost    bool
+	healed  bool
 }
 
 func (k *lostAnswerKV) heal() { k.healed = true }
@@ -194,6 +193,9 @@ func (k *lostAnswerKV) CompareAndDelete(ctx context.Context, key string, expecte
 	if k.cancel != nil {
 		k.cancel()
 		return false, ctx.Err()
+	}
+	if k.answers {
+		return won, nil
 	}
 	return false, errDeleteFault
 }
@@ -263,6 +265,117 @@ func TestDeleteApp_LostAnswerDoesNotAskForARepeat(t *testing.T) {
 	})
 }
 
+// TestDeleteApp_LostAnswerLeavesTheOtherTenant proves a delete by client ID
+// alone asks for no repeat once the marker of the record may be gone: two
+// tenants hold the client ID, the legacy key names the other one, and a repeat
+// would find that application.
+func TestDeleteApp_LostAnswerLeavesTheOtherTenant(t *testing.T) {
+	for name, tt := range map[string]struct {
+		ctx                      context.Context
+		clientID, deleted, other string
+		answers                  bool
+	}{
+		"tenant of the client ID":               {context.Background(), "app_t1_shared", "t1", "t2", false},
+		"tenant of the context":                 {appTenantContext(context.Background(), "t2"), "portal-client", "t2", "t1", false},
+		"tenant of the client ID/the next read": {context.Background(), "app_t1_shared", "t1", "t2", true},
+		"tenant of the context/the next read":   {appTenantContext(context.Background(), "t2"), "portal-client", "t2", "t1", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			kv := newMockKVStore()
+			storage := NewBackendStorage(kv)
+			kept := createSecretApp(t, storage, tt.other, tt.clientID)
+			old := createSecretApp(t, storage, tt.deleted, tt.clientID)
+			if got := legacyOwner(t, kv, tt.other, tt.clientID); got != tt.other {
+				t.Fatalf("the legacy key names %q, want %q", got, tt.other)
+			}
+			requireOnlyTheOther := func() {
+				t.Helper()
+				if !validInTenant(t, storage, tt.other, tt.clientID, kept) {
+					t.Errorf("the application of %s no longer authenticates", tt.other)
+				}
+				if validInTenant(t, storage, tt.deleted, tt.clientID, old) || validByID(storage, tt.clientID, old) {
+					t.Errorf("the application of %s still authenticates", tt.deleted)
+				}
+			}
+
+			log := &captureLogger{}
+			faulty := &lostAnswerKV{guardedStoreKV: guardedStore(t, kv), key: appKey(tt.deleted, tt.clientID), answers: tt.answers}
+			broken := NewBackendStorage(faulty, WithStorageLogger(log))
+			if err := broken.DeleteApp(tt.ctx, tt.clientID); err != nil {
+				t.Errorf("DeleteApp: %v", err)
+			}
+			if !faulty.lost || hasKey(t, kv, tt.deleted, faulty.key) {
+				t.Fatal("the store did not remove the marker, so this proves nothing")
+			}
+			if log.find(tt.deleted, tt.clientID) == "" {
+				t.Error("the left entry is not in the log")
+			}
+			requireOnlyTheOther()
+
+			if err := broken.DeleteAppByTenant(ctx, tt.deleted, tt.clientID); !errors.Is(err, errDeleteFault) {
+				t.Errorf("DeleteAppByTenant = %v, want the store's fault", err)
+			}
+			faulty.heal()
+			if err := broken.DeleteAppByTenant(ctx, tt.deleted, tt.clientID); err != nil {
+				t.Errorf("the repeated delete: %v", err)
+			}
+			if hasKey(t, kv, tt.deleted, appTenantKey(tt.deleted, tt.clientID)) {
+				t.Errorf("the index entry of %s is still there", tt.deleted)
+			}
+			requireOnlyTheOther()
+		})
+	}
+}
+
+// TestDeleteApp_OwnerEntryFaultIsLogged proves a delete by client ID alone
+// succeeds when an equal application was created meanwhile and its owner entry
+// cannot be written: a repeat would delete the new application.
+func TestDeleteApp_OwnerEntryFaultIsLogged(t *testing.T) {
+	const clientID = "portal-client"
+	ctx := context.Background()
+	for name, del := range map[string]func(*BackendStorage) error{
+		"by client ID":  func(s *BackendStorage) error { return s.DeleteApp(ctx, clientID) },
+		"in the tenant": func(s *BackendStorage) error { return s.DeleteAppByTenant(ctx, "t1", clientID) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			kv := newMockKVStore()
+			storage := NewBackendStorage(kv)
+			old := createSecretApp(t, storage, "t1", clientID)
+			var secret string
+			faulty := &lostAnswerKV{guardedStoreKV: guardedStore(t, kv), key: legacyAppKey(clientID)}
+			hooked := &keyHookKV{guardedStoreKV: faulty, key: appKey("t1", clientID)}
+			// The first write of the record's key puts the marker there, the
+			// second one removes it.
+			hooked.after = func() {
+				hooked.after = func() {
+					secret = createSecretApp(t, storage, "t1", clientID)
+					faulty.lost = true
+				}
+			}
+			log := &captureLogger{}
+			err := del(NewBackendStorage(hooked, WithStorageLogger(log)))
+			if secret == "" {
+				t.Fatal("the create did not run, so this proves nothing")
+			}
+			if name == "in the tenant" {
+				if !errors.Is(err, errDeleteFault) {
+					t.Errorf("the delete = %v, want the store's fault", err)
+				}
+			} else if err != nil || log.find("t1", clientID) == "" {
+				t.Errorf("the delete = %v, want success and a log line", err)
+			}
+			if !validInTenant(t, storage, "t1", clientID, secret) {
+				t.Error("the new application does not authenticate")
+			}
+			requireNoAuth(t, storage, clientID, old)
+		})
+	}
+}
+
+// TestDeleteAppIf_FinishesAnUnfinishedDelete proves the conditional delete
+// finishes a delete of which only the marker under the legacy key is left, in
+// its own tenant only.
 func TestDeleteAppIf_FinishesAnUnfinishedDelete(t *testing.T) {
 	const clientID = "portal-client"
 	ctx := context.Background()
